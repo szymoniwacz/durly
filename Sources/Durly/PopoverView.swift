@@ -116,7 +116,6 @@ struct PopoverView: View {
             Text(model.historyStatus).font(.caption).foregroundColor(.secondary)
             if model.previousEpochAvailable {
                 Button("View history") {
-                    model.loadHistory()
                     showHistory = true
                 }
             }
@@ -124,6 +123,10 @@ struct PopoverView: View {
     }
 
     private var historyDetails: some View {
+        historyContent.onAppear { model.setHistoryVisible(true) }.onDisappear { model.setHistoryVisible(false) }
+    }
+
+    private var historyContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Battery history").font(.headline)
@@ -132,7 +135,7 @@ struct PopoverView: View {
             }
             Picker("Battery", selection: Binding(get: { model.viewedEpoch }, set: { model.selectHistory($0) })) {
                 ForEach(model.historyEpochs) { epoch in
-                    Text("Battery " + String(epoch.number) + (epoch.id == model.previousEpoch ? " · latest" : " · archived"))
+                    Text("Battery " + String(epoch.number) + (epoch.id == model.previousEpoch ? " · current" : " · archived"))
                         .tag(Optional(epoch.id))
                 }
             }
@@ -143,12 +146,13 @@ struct PopoverView: View {
             Group {
                 HStack {
                     Button("Export history", action: model.exportSelectedHistory)
-                        .disabled(model.viewedEpoch == nil)
+                        .disabled(model.viewedEpoch == nil || model.exportingHistory)
                     if let epoch = model.viewedEpoch, epoch != model.previousEpoch {
                         Button("Delete archive") {
                             pendingDelete = epoch
                             confirmDelete = true
                         }
+                        .disabled(model.exportingHistory)
                         .alert("Permanently delete this battery archive?", isPresented: $confirmDelete) {
                             Button("Cancel", role: .cancel) { pendingDelete = nil }
                             Button("Delete", role: .destructive) {
