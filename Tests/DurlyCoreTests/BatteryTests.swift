@@ -11,6 +11,25 @@ import CSQLite
 #endif
 
 final class BatteryTests: XCTestCase {
+    func testAutomaticBatteryIdentityPreservesLegacyHistory() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let store = try BatteryHistory(url: url)
+            let date = Date()
+            let legacy = try store.createEpoch(at: date)
+            let first = try store.resolveEpoch(identity: "test-identity-A", at: date)
+            let reopened = try BatteryHistory(url: url)
+            let same = try reopened.resolveEpoch(identity: "test-identity-A", at: date)
+            let replacement = try reopened.resolveEpoch(identity: "test-identity-B", at: date)
+            XCTAssertTrue(legacy != first)
+            XCTAssertEqual(first, same)
+            XCTAssertTrue(replacement != first)
+            let epochs = try reopened.epochs()
+            XCTAssertEqual(epochs.map { $0.id }, [replacement, first, legacy])
+        } catch { XCTAssertTrue(false) }
+    }
+
     func testHistoryMigratesExistingDatabaseAndExportsArchive() {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
