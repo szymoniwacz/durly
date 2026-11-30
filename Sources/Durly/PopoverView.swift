@@ -6,7 +6,6 @@ struct PopoverView: View {
     let maximumHeight: CGFloat
     let quit: () -> Void
     @State private var showSettings = false
-    @State private var confirmReplacement = false
     @State private var showHistory = false
     @State private var pendingDelete: UUID?
     @State private var confirmDelete = false
@@ -115,24 +114,7 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Battery history").font(.subheadline.weight(.medium))
             Text(model.historyStatus).font(.caption).foregroundColor(.secondary)
-            Button(model.recordingHistory ? "Stop recording" : "Start recording") {
-                if model.recordingHistory {
-                    model.stopRecording()
-                } else {
-                    model.confirmBattery(replacement: false)
-                }
-            }.disabled(!model.recordingHistory && model.unavailable)
-            if model.previousEpochAvailable && !model.recordingHistory {
-                Text("Start only if the same battery is installed.").font(.caption)
-                    .foregroundColor(.secondary)
-            }
             if model.previousEpochAvailable {
-                Button("Register replacement battery") { confirmReplacement = true }
-                    .disabled(model.unavailable || model.smcProbeRunning)
-                    .alert("Start a separate battery history?", isPresented: $confirmReplacement) {
-                        Button("Cancel", role: .cancel) {}
-                        Button("Confirm replacement") { model.confirmBattery(replacement: true) }
-                    } message: { Text("Only confirm if the physical battery was replaced. Previous history is preserved. Recording starts for the new battery.") }
                 Button("View history") {
                     model.loadHistory()
                     showHistory = true
