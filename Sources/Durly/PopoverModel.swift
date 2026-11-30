@@ -100,12 +100,8 @@ final class PopoverModel: ObservableObject {
             history = try BatteryHistory(url: folder.appendingPathComponent("history.sqlite"))
             previousEpoch = try history?.latestEpoch()
             previousEpochAvailable = previousEpoch != nil
-            historyStatus = "Confirm battery to start recording"
+            historyStatus = "Waiting for battery telemetry"
         } catch { history = nil; historyStatus = "History unavailable: storage initialization failed" }
-    }
-
-    func stopRecording() {
-        endRecording(.recordingStopped, status: "Recording stopped")
     }
 
     private func endRecording(_ kind: HistoryEventKind, status: String) {
@@ -156,40 +152,36 @@ final class PopoverModel: ObservableObject {
         }
     }
 
-    func confirmBattery(replacement: Bool) {
-        guard !smcProbeRunning, replacement || !recordingHistory else { return }
-        if replacement { endRecording(.replacement, status: "Confirm replacement battery") }
-        monitor.refresh()
-        snapshot = BatteryPresentation.fresh(monitor.snapshot, settings: settings)
-        onChange?()
-        guard let history = history, let sample = snapshot,
-              sample.percentage != nil, !sample.isStale(at: Date(), maximumAge: 30) else {
-            historyStatus = "Fresh battery data and storage required"
+    private var activeIdentity: String?
+
+    private func ensureRecording() {
+        guard let history = history, let sample = snapshot, sample.percentage != nil else { return }
+        guard let identity = monitor.batteryIdentity else {
+            endRecording(.telemetryUnavailable, status: "Battery identity unavailable")
+            historyStatus = "Waiting for battery identity"
             return
         }
-        capture.suspend()
-        recordingHistory = false
+        if recordingHistory && activeIdentity == identity { recordHistory(); return }
+        if recordingHistory { endRecording(.replacement, status: "Battery changed") }
         do {
-            let id: UUID
-            if replacement || previousEpoch == nil {
-                id = try history.createEpoch(at: sample.capturedAt)
-            } else if let previous = previousEpoch {
-                id = previous
-            } else { return }
-            previousEpoch = id
-            previousEpochAvailable = true
-            if replacement || viewedEpoch == nil { viewedEpoch = id; historyLimit = 20 }
+            let id = try history.resolveEpoch(identity: identity, at: sample.capturedAt)
             let session = UUID()
             try history.appendEvent(epoch: id, at: sample.capturedAt, kind: .recordingStarted,
-                detail: replacement ? "Replacement confirmed" : "Battery confirmed", session: session)
+                detail: "Automatic battery identification", session: session)
+            let changed = previousEpoch != id
+            previousEpoch = id
+            previousEpochAvailable = true
+            if viewedEpoch == nil || changed { viewedEpoch = id; historyLimit = 20 }
             recordingSession = session
+            activeIdentity = identity
             capture.select(id)
             recordingHistory = true
             recordHistory()
-            loadHistory()
         } catch {
             capture.suspend()
-            historyStatus = "History unavailable: battery selection failed"
+            recordingSession = nil
+            recordingHistory = false
+            historyStatus = "History unavailable: storage or identity error"
         }
     }
 
@@ -197,7 +189,7 @@ final class PopoverModel: ObservableObject {
         guard let history = history, let sample = snapshot, let epoch = capture.epoch, let session = recordingSession else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
         if capture.clockRegressed(sample, uptime: uptime) {
-            endRecording(.clockChange, status: "Confirm battery after clock change")
+            endRecording(.clockChange, status: "Recording paused: clock changed")
             return
         }
         guard capture.shouldCapture(sample, uptime: uptime, now: Date()) else { return }
@@ -207,12 +199,12 @@ final class PopoverModel: ObservableObject {
             loadHistory()
             historyStatus = "Recording · last saved " + DateFormatter.localizedString(from: sample.capturedAt, dateStyle: .none, timeStyle: .medium)
         } catch {
-            endRecording(.telemetryUnavailable, status: "Recording paused: storage error. Confirm battery to retry.")
+            endRecording(.telemetryUnavailable, status: "Recording paused: storage error")
         }
     }
 
     func suspendHistory(kind: HistoryEventKind = .telemetryUnavailable) {
-        endRecording(kind, status: "Confirm battery after sleep or missing data")
+        endRecording(kind, status: "Waiting for battery telemetry")
     }
 
     // Explicit, one-shot diagnostic only; never poll the private driver.
@@ -273,7 +265,7 @@ final class PopoverModel: ObservableObject {
     func refresh() {
         monitor.refresh()
         snapshot = BatteryPresentation.fresh(monitor.snapshot, settings: settings)
-        if snapshot?.percentage == nil { suspendHistory() } else { recordHistory() }
+        if snapshot?.percentage == nil { suspendHistory() } else { ensureRecording() }
         onChange?()
     }
 
