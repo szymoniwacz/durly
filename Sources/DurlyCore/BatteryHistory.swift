@@ -292,8 +292,7 @@ public final class BatteryHistory {
         try FileManager.default.moveItem(at: temporary, to: url)
     }
 
-    // Only historical epochs can be removed. The latest remains available for
-    // explicit confirmation on launch, even if recording is currently stopped.
+    // Protect the most recently active epoch, even after recording stops.
     public func deleteArchivedEpoch(_ epoch: UUID) throws {
         lock.lock(); defer { lock.unlock() }
         try execute("BEGIN IMMEDIATE")
@@ -349,7 +348,7 @@ public final class BatteryHistory {
 
     public func latestEpoch() throws -> UUID? {
         lock.lock(); defer { lock.unlock() }
-        return try statement("SELECT id FROM battery_epoch ORDER BY rowid DESC LIMIT 1") { stmt in
+        return try statement("SELECT epoch FROM history_current LIMIT 1") { stmt in
             let result = sqlite3_step(stmt)
             if result == SQLITE_DONE { return nil }
             guard result == SQLITE_ROW, let value = sqlite3_column_text(stmt, 0),
