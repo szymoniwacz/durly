@@ -35,25 +35,41 @@ final class PopoverModel: ObservableObject {
     @Published private(set) var viewedEpoch: UUID?
     @Published private(set) var observedBaseline: BatterySnapshot?
     private var historyLimit = 20
+    @Published private(set) var exportingHistory = false
+    private var historyVisible = false
+
+    func setHistoryVisible(_ visible: Bool) {
+        historyVisible = visible
+        if visible { loadHistory() }
+    }
     @Published private(set) var historyActionStatus: String?
 
     func exportSelectedHistory() {
-        guard let history = history, let epoch = viewedEpoch else { return }
+        guard !exportingHistory, let history = history, let epoch = viewedEpoch else { return }
         let panel = NSSavePanel()
         panel.title = "Export battery history"
         panel.nameFieldStringValue = "Durly-" + epoch.uuidString + ".jsonl"
         panel.allowedContentTypes = [.init(filenameExtension: "jsonl") ?? .plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try history.export(epoch: epoch, to: url)
-            historyActionStatus = "History exported."
-        } catch {
-            historyActionStatus = "Export failed. Choose a new file name."
+        exportingHistory = true
+        historyActionStatus = "Exporting…"
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let status: String
+            do {
+                try history.export(epoch: epoch, to: url)
+                status = "History exported."
+            } catch {
+                status = "Export failed. Choose a new file name."
+            }
+            DispatchQueue.main.async {
+                self?.exportingHistory = false
+                self?.historyActionStatus = status
+            }
         }
     }
 
     func deleteSelectedArchive(_ epoch: UUID) {
-        guard let history = history, epoch != previousEpoch else { return }
+        guard !exportingHistory, let history = history, epoch != previousEpoch else { return }
         do {
             try history.deleteArchivedEpoch(epoch)
             selectHistory(previousEpoch)
@@ -156,18 +172,12 @@ final class PopoverModel: ObservableObject {
 
     private func ensureRecording() {
         guard let history = history, let sample = snapshot, sample.percentage != nil else { return }
-        guard let identity = monitor.batteryIdentity else {
-            endRecording(.telemetryUnavailable, status: "Battery identity unavailable")
-            historyStatus = "Waiting for battery identity"
-            return
-        }
+        let identity = monitor.batteryIdentity
         if recordingHistory && activeIdentity == identity { recordHistory(); return }
         if recordingHistory { endRecording(.replacement, status: "Battery changed") }
         do {
-            let id = try history.resolveEpoch(identity: identity, at: sample.capturedAt)
             let session = UUID()
-            try history.appendEvent(epoch: id, at: sample.capturedAt, kind: .recordingStarted,
-                detail: "Automatic battery identification", session: session)
+            let id = try history.beginSession(identity: identity, sample: sample, session: session)
             let changed = previousEpoch != id
             previousEpoch = id
             previousEpochAvailable = true
@@ -176,7 +186,9 @@ final class PopoverModel: ObservableObject {
             activeIdentity = identity
             capture.select(id)
             recordingHistory = true
-            recordHistory()
+            capture.recorded(sample, uptime: ProcessInfo.processInfo.systemUptime)
+            historyStatus = identity == nil ? "Recording · unidentified battery" : "Recording · last saved " + DateFormatter.localizedString(from: sample.capturedAt, dateStyle: .none, timeStyle: .medium)
+            if historyVisible { loadHistory() }
         } catch {
             capture.suspend()
             recordingSession = nil
@@ -192,12 +204,14 @@ final class PopoverModel: ObservableObject {
             endRecording(.clockChange, status: "Recording paused: clock changed")
             return
         }
-        guard capture.shouldCapture(sample, uptime: uptime, now: Date()) else { return }
+        let changed = capture.shouldCapture(sample, uptime: uptime, now: Date())
+        capture.observed(sample, uptime: uptime)
+        guard changed else { return }
         do {
             try history.append(sample, epoch: epoch, session: session)
             capture.recorded(sample, uptime: uptime)
-            loadHistory()
-            historyStatus = "Recording · last saved " + DateFormatter.localizedString(from: sample.capturedAt, dateStyle: .none, timeStyle: .medium)
+            if historyVisible { loadHistory() }
+            historyStatus = (activeIdentity == nil ? "Recording · unidentified battery · " : "Recording · ") + "last saved " + DateFormatter.localizedString(from: sample.capturedAt, dateStyle: .none, timeStyle: .medium)
         } catch {
             endRecording(.telemetryUnavailable, status: "Recording paused: storage error")
         }
