@@ -31,6 +31,7 @@ public enum HistoryError: Error {
 // One connection, serialized by the lock. No hardware access.
 public final class BatteryHistory {
     private let db: OpaquePointer
+    private let databaseURL: URL
     private let lock = NSLock()
     public init(url: URL) throws {
         var handle: OpaquePointer?
@@ -41,9 +42,11 @@ public final class BatteryHistory {
             throw HistoryError.sqlite(result)
         }
         db = opened
+        databaseURL = url
         do {
             try check(sqlite3_busy_timeout(db, 2000))
             try execute("PRAGMA foreign_keys=ON")
+            try execute("PRAGMA journal_mode=WAL")
             try execute("BEGIN IMMEDIATE")
             do {
                 let version = try scalar("PRAGMA user_version")
@@ -64,7 +67,13 @@ public final class BatteryHistory {
                 if (0...3).contains(version) {
                     try execute("ALTER TABLE battery_epoch ADD COLUMN identity TEXT")
                     try execute("PRAGMA user_version=4")
-                } else if version != 4 { throw HistoryError.unsupportedSchema }
+                }
+                if (0...4).contains(version) {
+                    try execute("CREATE TABLE history_current(epoch TEXT REFERENCES battery_epoch(id))")
+                    try execute("INSERT INTO history_current SELECT id FROM battery_epoch ORDER BY rowid DESC LIMIT 1")
+                    try execute("CREATE INDEX battery_identity_lookup ON battery_epoch(identity)")
+                    try execute("PRAGMA user_version=5")
+                } else if version != 5 { throw HistoryError.unsupportedSchema }
                 try execute("COMMIT")
             } catch { try? execute("ROLLBACK"); throw error }
         } catch { sqlite3_close(db); throw error }
@@ -101,27 +110,62 @@ public final class BatteryHistory {
     }
     // Legacy epochs have no identity. Never automatically attach new observations
     // to them: preserve them as separate archives.
+    private func resolveUnlocked(identity: String?, at date: Date) throws -> UUID {
+        if let identity = identity {
+            let existing: UUID? = try statement("SELECT id FROM battery_epoch WHERE identity=? ORDER BY rowid DESC LIMIT 1") { stmt in
+                try bind(identity, 1, stmt)
+                let result = sqlite3_step(stmt)
+                if result == SQLITE_DONE { return nil }
+                guard result == SQLITE_ROW, let value = sqlite3_column_text(stmt, 0),
+                      let id = UUID(uuidString: String(cString: value)) else { throw HistoryError.unknownEpoch }
+                return id
+            }
+            if let existing = existing { return existing }
+        }
+        let id = UUID()
+        try statement("INSERT INTO battery_epoch(id,created_at,identity) VALUES (?,?,?)") { stmt in
+            try bind(id.uuidString, 1, stmt)
+            try check(sqlite3_bind_double(stmt, 2, date.timeIntervalSince1970))
+            if let identity = identity { try bind(identity, 3, stmt) }
+            else { try check(sqlite3_bind_null(stmt, 3)) }
+            try done(stmt)
+        }
+        return id
+    }
+
+    private func setCurrent(_ id: UUID) throws {
+        try execute("DELETE FROM history_current")
+        try statement("INSERT INTO history_current(epoch) VALUES (?)") { stmt in
+            try bind(id.uuidString, 1, stmt)
+            try done(stmt)
+        }
+    }
+
     public func resolveEpoch(identity: String, at date: Date) throws -> UUID {
         lock.lock(); defer { lock.unlock() }
         guard !identity.isEmpty, date.timeIntervalSince1970.isFinite else { throw HistoryError.invalidSample }
         try execute("BEGIN IMMEDIATE")
         do {
-            let latest: UUID? = try statement("SELECT id,identity FROM battery_epoch ORDER BY rowid DESC LIMIT 1") { stmt in
-                let result = sqlite3_step(stmt)
-                if result == SQLITE_DONE { return nil }
-                guard result == SQLITE_ROW, let id = sqlite3_column_text(stmt, 0) else { throw HistoryError.sqlite(result) }
-                guard let stored = sqlite3_column_text(stmt, 1), String(cString: stored) == identity else { return nil }
-                guard let uuid = UUID(uuidString: String(cString: id)) else { throw HistoryError.unknownEpoch }
-                return uuid
-            }
-            if let latest = latest { try execute("COMMIT"); return latest }
-            let id = UUID()
-            try statement("INSERT INTO battery_epoch(id,created_at,identity) VALUES (?,?,?)") { stmt in
-                try bind(id.uuidString, 1, stmt)
-                try check(sqlite3_bind_double(stmt, 2, date.timeIntervalSince1970))
-                try bind(identity, 3, stmt)
-                try done(stmt)
-            }
+            let id = try resolveUnlocked(identity: identity, at: date)
+            try setCurrent(id)
+            try execute("COMMIT")
+            return id
+        } catch { try? execute("ROLLBACK"); throw error }
+    }
+
+    // Unknown identities receive a new isolated epoch for each uninterrupted
+    // session; they are never matched to an existing physical battery.
+    public func beginSession(identity: String?, sample: BatterySnapshot, session: UUID) throws -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        guard sample.capturedAt.timeIntervalSince1970.isFinite, sample.percentage != nil,
+              identity?.isEmpty != true else { throw HistoryError.invalidSample }
+        try execute("BEGIN IMMEDIATE")
+        do {
+            let id = try resolveUnlocked(identity: identity, at: sample.capturedAt)
+            try setCurrent(id)
+            try appendEventUnlocked(epoch: id, at: sample.capturedAt, kind: .recordingStarted,
+                detail: identity == nil ? "Unidentified battery; isolated session" : "Automatic battery identification", session: session)
+            try appendUnlocked(sample, epoch: id, session: session)
             try execute("COMMIT")
             return id
         } catch { try? execute("ROLLBACK"); throw error }
@@ -131,15 +175,23 @@ public final class BatteryHistory {
         lock.lock(); defer { lock.unlock() }
         guard date.timeIntervalSince1970.isFinite else { throw HistoryError.invalidSample }
         let id = UUID()
+        try execute("BEGIN IMMEDIATE")
+        do {
         try statement("INSERT INTO battery_epoch(id,created_at) VALUES (?,?)") { stmt in
             try bind(id.uuidString, 1, stmt)
             try check(sqlite3_bind_double(stmt, 2, date.timeIntervalSince1970))
             try done(stmt)
         }
+        try setCurrent(id)
+        try execute("COMMIT")
         return id
+        } catch { try? execute("ROLLBACK"); throw error }
     }
     public func appendEvent(epoch: UUID, at date: Date, kind: HistoryEventKind, detail: String = "", session: UUID? = nil) throws {
         lock.lock(); defer { lock.unlock() }
+        try appendEventUnlocked(epoch: epoch, at: date, kind: kind, detail: detail, session: session)
+    }
+    private func appendEventUnlocked(epoch: UUID, at date: Date, kind: HistoryEventKind, detail: String, session: UUID?) throws {
         guard date.timeIntervalSince1970.isFinite else { throw HistoryError.invalidSample }
         try statement("INSERT INTO history_event(epoch,captured_at,kind,detail,session) VALUES (?,?,?,?,?)") { stmt in
             try bind(epoch.uuidString, 1, stmt)
@@ -176,6 +228,10 @@ public final class BatteryHistory {
     // Export an immutable, transactionally consistent JSON Lines stream without
     // loading the entire history into memory. The caller supplies a new file.
     public func export(epoch: UUID, to url: URL) throws {
+        let reader = try BatteryHistory(url: databaseURL)
+        try reader.exportSnapshot(epoch: epoch, to: url)
+    }
+    private func exportSnapshot(epoch: UUID, to url: URL) throws {
         lock.lock(); defer { lock.unlock() }
         guard url.isFileURL, !FileManager.default.fileExists(atPath: url.path) else {
             throw HistoryError.unsafeExportDestination
@@ -242,7 +298,7 @@ public final class BatteryHistory {
         lock.lock(); defer { lock.unlock() }
         try execute("BEGIN IMMEDIATE")
         do {
-            try statement("SELECT id FROM battery_epoch ORDER BY rowid DESC LIMIT 1") { stmt in
+            try statement("SELECT epoch FROM history_current LIMIT 1") { stmt in
                 guard sqlite3_step(stmt) == SQLITE_ROW, let value = sqlite3_column_text(stmt, 0) else {
                     throw HistoryError.unknownEpoch
                 }
@@ -308,6 +364,9 @@ public final class BatteryHistory {
     // from capacity or cycles. A duplicate timestamp is rejected, not overwritten.
     public func append(_ sample: BatterySnapshot, epoch: UUID, session: UUID? = nil) throws {
         lock.lock(); defer { lock.unlock() }
+        try appendUnlocked(sample, epoch: epoch, session: session)
+    }
+    private func appendUnlocked(_ sample: BatterySnapshot, epoch: UUID, session: UUID?) throws {
         guard sample.capturedAt.timeIntervalSince1970.isFinite else { throw HistoryError.invalidSample }
         let data = try JSONEncoder().encode(sample)
         guard let payload = String(data: data, encoding: .utf8) else { throw HistoryError.invalidSample }
