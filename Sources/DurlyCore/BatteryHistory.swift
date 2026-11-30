@@ -60,7 +60,11 @@ public final class BatteryHistory {
                 if (0...2).contains(version) {
                     try execute("ALTER TABLE sample ADD COLUMN session TEXT")
                     try execute("PRAGMA user_version=3")
-                } else if version != 3 { throw HistoryError.unsupportedSchema }
+                }
+                if (0...3).contains(version) {
+                    try execute("ALTER TABLE battery_epoch ADD COLUMN identity TEXT")
+                    try execute("PRAGMA user_version=4")
+                } else if version != 4 { throw HistoryError.unsupportedSchema }
                 try execute("COMMIT")
             } catch { try? execute("ROLLBACK"); throw error }
         } catch { sqlite3_close(db); throw error }
@@ -95,6 +99,34 @@ public final class BatteryHistory {
         let result = sqlite3_step(stmt)
         guard result == SQLITE_DONE else { throw HistoryError.sqlite(result) }
     }
+    // Legacy epochs have no identity. Never automatically attach new observations
+    // to them: preserve them as separate archives.
+    public func resolveEpoch(identity: String, at date: Date) throws -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        guard !identity.isEmpty, date.timeIntervalSince1970.isFinite else { throw HistoryError.invalidSample }
+        try execute("BEGIN IMMEDIATE")
+        do {
+            let latest: UUID? = try statement("SELECT id,identity FROM battery_epoch ORDER BY rowid DESC LIMIT 1") { stmt in
+                let result = sqlite3_step(stmt)
+                if result == SQLITE_DONE { return nil }
+                guard result == SQLITE_ROW, let id = sqlite3_column_text(stmt, 0) else { throw HistoryError.sqlite(result) }
+                guard let stored = sqlite3_column_text(stmt, 1), String(cString: stored) == identity else { return nil }
+                guard let uuid = UUID(uuidString: String(cString: id)) else { throw HistoryError.unknownEpoch }
+                return uuid
+            }
+            if let latest = latest { try execute("COMMIT"); return latest }
+            let id = UUID()
+            try statement("INSERT INTO battery_epoch(id,created_at,identity) VALUES (?,?,?)") { stmt in
+                try bind(id.uuidString, 1, stmt)
+                try check(sqlite3_bind_double(stmt, 2, date.timeIntervalSince1970))
+                try bind(identity, 3, stmt)
+                try done(stmt)
+            }
+            try execute("COMMIT")
+            return id
+        } catch { try? execute("ROLLBACK"); throw error }
+    }
+
     public func createEpoch(at date: Date) throws -> UUID {
         lock.lock(); defer { lock.unlock() }
         guard date.timeIntervalSince1970.isFinite else { throw HistoryError.invalidSample }
