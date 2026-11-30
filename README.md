@@ -50,8 +50,8 @@ saves the first valid snapshot of each confirmed session, then saves full snapsh
 only when an observed field changes. Display diagnostics settings do not filter saved fields.
 No periodic duplicate snapshots or synthetic offline measurements are generated.
 
-Confirm the same physical battery on restart or after a monitoring interruption.
-After a physical replacement, choose **Register replacement battery**, not Start recording.
+Recording starts automatically when a usable reported battery serial is available.
+Durly stores a local SHA-256 fingerprint, not the raw serial, and opens a new history when the fingerprint changes. Legacy histories without fingerprints are preserved separately. If identity is unavailable, recording pauses rather than guessing.
 Each battery has a random local identifier; the first observed sample is not a factory baseline.
 Archived histories are preserved. Manual SMC reports are recorded only within a confirmed session.
 Old samples without a session and sessions without a recorded ending have unknown coverage;
