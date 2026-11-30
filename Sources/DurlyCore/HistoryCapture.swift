@@ -6,20 +6,28 @@ public struct HistoryCapture {
     public private(set) var epoch: UUID?
     private var last: BatterySnapshot?
     private var lastUptime: TimeInterval?
+    private var lastObservedAt: Date?
+    private var lastObservedUptime: TimeInterval?
     public init() {}
     public mutating func select(_ epoch: UUID) {
         self.epoch = epoch
         last = nil
         lastUptime = nil
+        lastObservedAt = nil
+        lastObservedUptime = nil
     }
     public mutating func suspend() {
         epoch = nil
         last = nil
         lastUptime = nil
+        lastObservedAt = nil
+        lastObservedUptime = nil
     }
     public func clockRegressed(_ sample: BatterySnapshot, uptime: TimeInterval) -> Bool {
-        guard let last = last, let previous = lastUptime else { return false }
-        return uptime < previous || sample.capturedAt < last.capturedAt
+        guard let last = lastObservedAt, let previous = lastObservedUptime else { return false }
+        let elapsed = uptime - previous
+        let wall = sample.capturedAt.timeIntervalSince(last)
+        return elapsed < 0 || wall < 0 || abs(wall - elapsed) > 2 || elapsed > 15
     }
     public func shouldCapture(_ sample: BatterySnapshot, uptime: TimeInterval, now: Date) -> Bool {
         guard epoch != nil, uptime.isFinite, uptime >= 0,
@@ -36,8 +44,13 @@ public struct HistoryCapture {
              sample.temperatureCelsius != last.temperatureCelsius ||
              sample.currentMilliamps != last.currentMilliamps || sample.voltageMillivolts != last.voltageMillivolts)
     }
+    public mutating func observed(_ sample: BatterySnapshot, uptime: TimeInterval) {
+        lastObservedAt = sample.capturedAt
+        lastObservedUptime = uptime
+    }
     public mutating func recorded(_ sample: BatterySnapshot, uptime: TimeInterval) {
         last = sample
         lastUptime = uptime
+        observed(sample, uptime: uptime)
     }
 }
