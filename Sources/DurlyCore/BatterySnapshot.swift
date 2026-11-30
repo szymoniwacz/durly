@@ -34,6 +34,11 @@ public struct BatterySnapshot: Equatable, Codable {
 
 public protocol BatteryProvider {
     func read() throws -> BatterySnapshot
+    var batteryIdentity: String? { get }
+}
+
+public extension BatteryProvider {
+    var batteryIdentity: String? { nil }
 }
 
 public enum BatteryReadError: Error { case unavailable }
@@ -113,11 +118,12 @@ public enum BatteryDecoder {
 public final class BatteryMonitor {
     public private(set) var snapshot: BatterySnapshot?
     public private(set) var failed = false
+    public private(set) var batteryIdentity: String?
     private let provider: BatteryProvider
     public init(provider: BatteryProvider) { self.provider = provider }
     public func refresh() {
-        do { snapshot = try provider.read(); failed = false }
-        catch { snapshot = nil; failed = true }
+        do { snapshot = try provider.read(); batteryIdentity = provider.batteryIdentity; failed = false }
+        catch { snapshot = nil; batteryIdentity = nil; failed = true }
     }
     public func freshSnapshot(at now: Date = Date()) -> BatterySnapshot? {
         guard !failed, let value = snapshot, !value.isStale(at: now) else { return nil }
