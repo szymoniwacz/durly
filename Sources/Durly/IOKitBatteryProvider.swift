@@ -35,15 +35,9 @@ final class IOKitBatteryProvider: BatteryProvider {
             }
         }
         // Use the battery's reported serial, never capacity or cycle count.
-        if let raw = registry["BatterySerialNumber"] as? String ?? registry["Serial"] as? String {
-            let serial = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let normalized = serial.lowercased()
-            if !serial.isEmpty, serial.count >= 4,
-               !["unknown", "none", "n/a", "not available", "default"].contains(normalized),
-               Set(normalized).count > 1 {
-                batteryIdentity = SHA256.hash(data: Data(("Durly/battery/v1:" + serial).utf8))
-                    .map { String(format: "%02x", $0) }.joined()
-            }
+        if let serial = BatteryIdentityEvidence.serial(registry: registry) {
+            batteryIdentity = SHA256.hash(data: Data(("Durly/battery/v1:" + serial).utf8))
+                .map { String(format: "%02x", $0) }.joined()
         }
         return BatteryDecoder.decode(registry: registry, powerSource: powerSource)
     }
