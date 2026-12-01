@@ -31,3 +31,7 @@ Run `bash scripts/probe-extended-telemetry.sh` on the target Mac. It prints only
 ## Sanitized target evidence — 2026-12-01
 
 Three observations at 15:18:40, 15:18:45 and 15:18:50 UTC on the initial Monterey target, AC connected, not charging: current 0 mA, adapter rating 85 W, failure status 0, operation status 58375. Pack/cells: 12033 mV / [4000,4022,4011]; 12015 mV / [3997,4016,4002] twice. The sum matches pack voltage exactly in all three observations; this supports mV units, not physical cell numbering. Spread is 22 then 19 mV. Cell arrays require 2–8 valid values in 2000–5000 mV and agreement with pack voltage within 200 mV (conservative heuristic, not a safety threshold). Missing or implausible values remain nil. Observed voltage changed within five seconds then stayed constant, so the poll interval is not a guaranteed sensor refresh cadence. ManufactureDate and BatteryData.Resistance were absent. Adapter rating is not measured input power. Signed power with nonzero current still needs target validation.
+
+## Unplugged target evidence — 2026-12-01
+
+At 21:39:25–35 UTC, three reads five seconds apart reported AC disconnected, not charging, 0 mA, 12011 mV, cell voltages [3993,4013,4005] (sum 12011 mV, spread 20 mV), adapter rating absent. Zero current while unplugged is observed but its physical accuracy is not established; sensor update may lag. Nonzero signed current on target remains unverified. Do not infer actual zero battery consumption from this reading.
