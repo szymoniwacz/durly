@@ -24,7 +24,7 @@ final class PopoverModel: ObservableObject {
     @Published private(set) var historyStatus = "History not initialized"
     @Published private(set) var previousEpochAvailable = false
     @Published private(set) var recordingHistory = false
-    @Published private(set) var recentHistory: [BatterySnapshot] = []
+    @Published private(set) var recentHistory: [HistorySample] = []
     @Published private(set) var historyReadError = false
     private var history: BatteryHistory?
     private var capture = HistoryCapture()
@@ -163,7 +163,7 @@ final class PopoverModel: ObservableObject {
                 historyReadError = false
                 return
             }
-            recentHistory = try history.samples(epoch: epoch, limit: historyLimit)
+            recentHistory = try history.sampleRecords(epoch: epoch, limit: historyLimit)
             recentEvents = try history.events(epoch: epoch, limit: 20)
             observedBaseline = try history.observedBaseline(epoch: epoch)
             historyReadError = false
