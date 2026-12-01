@@ -199,6 +199,7 @@ struct PopoverView: View {
                             metric("Current", number(sample.currentMilliamps, " mA"))
                             metric("Voltage", number(sample.voltageMillivolts, " mV"))
                             metric("Battery power", decimal(sample.batteryPowerWatts, " W"))
+                            extendedMetrics(sample)
                             metric("Cycles", number(sample.cycles))
                             metric("AC / Charging", yesNo(sample.externalPower) + " / " + yesNo(sample.isCharging))
                             Group {
@@ -251,6 +252,7 @@ struct PopoverView: View {
             metric("Current", number(model.snapshot?.currentMilliamps, " mA"))
             metric("Voltage", number(model.snapshot?.voltageMillivolts, " mV"))
             metric("Battery power", decimal(model.snapshot?.batteryPowerWatts, " W"))
+            if let sample = model.snapshot { extendedMetrics(sample) }
             Text("Battery power: positive into battery, negative out. Not adapter or system power.").foregroundColor(.secondary)
             if model.canProbeSMC {
                 Button(model.smcProbeRunning ? "Reading SMC…" : "Read SMC charge keys", action: model.probeSMC)
@@ -277,6 +279,16 @@ struct PopoverView: View {
             Text("Settings are saved automatically on this Mac. History checks telemetry every 5 seconds while awake and saves only changes.")
                 .font(.caption).foregroundColor(.secondary)
             Button("Back") { showSettings = false }
+        }
+    }
+
+    private func extendedMetrics(_ sample: BatterySnapshot) -> some View {
+        Group {
+            metric("Cell voltages", sample.cellVoltagesMillivolts.map { $0.map(String.init).joined(separator: " / ") + " mV" } ?? "Unavailable")
+            metric("Cell voltage spread", number(sample.cellVoltageSpreadMillivolts, " mV"))
+            metric("Adapter rated power", number(sample.adapterRatedWatts, " W"))
+            metric("Failure status (raw)", number(sample.permanentFailureStatus))
+            metric("Operation status (raw)", number(sample.operationStatus))
         }
     }
 
