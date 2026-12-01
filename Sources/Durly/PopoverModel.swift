@@ -130,7 +130,7 @@ final class PopoverModel: ObservableObject {
         do {
             try history.appendEvent(epoch: epoch, at: Date(), kind: kind, session: session)
             historyStatus = status
-            loadHistory()
+            if historyVisible { loadHistory() }
         } catch {
             historyStatus = "Recording paused: could not save end event"
         }
@@ -178,10 +178,10 @@ final class PopoverModel: ObservableObject {
         do {
             let session = UUID()
             let id = try history.beginSession(identity: identity, sample: sample, session: session)
-            let changed = previousEpoch != id
+            let followedCurrent = viewedEpoch == nil || viewedEpoch == previousEpoch
             previousEpoch = id
             previousEpochAvailable = true
-            if viewedEpoch == nil || changed { viewedEpoch = id; historyLimit = 20 }
+            if followedCurrent && viewedEpoch != id { viewedEpoch = id; historyLimit = 20 }
             recordingSession = session
             activeIdentity = identity
             capture.select(id)
@@ -201,7 +201,8 @@ final class PopoverModel: ObservableObject {
         guard let history = history, let sample = snapshot, let epoch = capture.epoch, let session = recordingSession else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
         if capture.clockRegressed(sample, uptime: uptime) {
-            endRecording(.clockChange, status: "Recording paused: clock changed")
+            endRecording(.clockChange, status: "Recording paused: clock changed or observation gap")
+            ensureRecording()
             return
         }
         let changed = capture.shouldCapture(sample, uptime: uptime, now: Date())
