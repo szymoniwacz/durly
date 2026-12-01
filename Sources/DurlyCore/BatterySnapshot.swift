@@ -17,6 +17,22 @@ public struct BatterySnapshot: Equatable, Codable {
     // Missing in legacy records; values name the actual selected source/key.
     public var provenance: [String: String]? = nil
 
+    // Additive payload version; nil denotes an older snapshot, not zero power.
+    public var extendedTelemetryVersion: Int? = nil
+    public var batteryPowerWatts: Double? = nil
+
+    // Same AppleSmartBattery registry snapshot only. Positive is into the
+    // battery, negative is out of it; not adapter input or system consumption.
+    public static func signedBatteryPower(currentMilliamps: Int64?, voltageMillivolts: Int?,
+                                         provenance: [String: String]?) -> Double? {
+        guard provenance?["currentMilliamps"] == "IORegistry:Amperage",
+              provenance?["voltageMillivolts"] == "IORegistry:Voltage",
+              let current = currentMilliamps, (-100_000...100_000).contains(current),
+              let voltage = voltageMillivolts, (1_000...30_000).contains(voltage)
+        else { return nil }
+        return Double(current) * Double(voltage) / 1_000_000
+    }
+
     public var rawChargePercentage: Double? {
         guard let current = currentCapacity, let max = maxCapacity, max > 0,
               current <= max else { return nil }
@@ -153,6 +169,13 @@ public enum BatteryDecoder {
         if snapshot.condition != nil {
             provenance["condition"] = powerSource["BatteryHealth"] is String ? "IOPS:BatteryHealth"
                 : registry["BatteryHealth"] is String ? "IORegistry:BatteryHealth" : "IORegistry:BatteryHealthCondition"
+        }
+        snapshot.extendedTelemetryVersion = 1
+        snapshot.batteryPowerWatts = BatterySnapshot.signedBatteryPower(
+            currentMilliamps: snapshot.currentMilliamps, voltageMillivolts: snapshot.voltageMillivolts,
+            provenance: provenance)
+        if snapshot.batteryPowerWatts != nil {
+            provenance["batteryPowerWatts"] = "Derived:IORegistry:Amperage*Voltage/1000000"
         }
         snapshot.provenance = provenance
         return snapshot
