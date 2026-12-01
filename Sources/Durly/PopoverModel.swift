@@ -123,12 +123,17 @@ final class PopoverModel: ObservableObject {
     private func endRecording(_ kind: HistoryEventKind, status: String) {
         let epoch = capture.epoch
         let session = recordingSession
+        // The discontinuity may only be detected well after observation ceased.
+        // Never extend coverage to the detection time or a regressed wall clock.
+        let lastObserved = capture.lastObservationTime
+        let detectedAt = Date()
         capture.suspend()
         recordingSession = nil
         recordingHistory = false
         guard let epoch = epoch, let history = history else { return }
         do {
-            try history.appendEvent(epoch: epoch, at: Date(), kind: kind, session: session)
+            try history.appendEvent(epoch: epoch, at: lastObserved ?? detectedAt, kind: kind,
+                detail: "Session closed; detection Unix seconds: " + String(detectedAt.timeIntervalSince1970), session: session)
             historyStatus = status
             if historyVisible { loadHistory() }
         } catch {
@@ -153,7 +158,9 @@ final class PopoverModel: ObservableObject {
             if viewedEpoch == nil { viewedEpoch = previousEpoch }
             guard let epoch = viewedEpoch else {
                 recentHistory = []
+                recentEvents = []
                 observedBaseline = nil
+                historyReadError = false
                 return
             }
             recentHistory = try history.samples(epoch: epoch, limit: historyLimit)
@@ -174,7 +181,11 @@ final class PopoverModel: ObservableObject {
         guard let history = history, let sample = snapshot, sample.percentage != nil else { return }
         let identity = monitor.batteryIdentity
         if recordingHistory && activeIdentity == identity { recordHistory(); return }
-        if recordingHistory { endRecording(.replacement, status: "Battery changed") }
+        if recordingHistory {
+            let knownReplacement = activeIdentity != nil && identity != nil
+            endRecording(knownReplacement ? .replacement : .telemetryUnavailable,
+                status: knownReplacement ? "Battery identity changed" : "Battery identity evidence changed")
+        }
         do {
             let session = UUID()
             let id = try history.beginSession(identity: identity, sample: sample, session: session)
