@@ -8,6 +8,7 @@ public struct HistoryCapture {
     private var lastUptime: TimeInterval?
     private var lastObservedAt: Date?
     private var lastObservedUptime: TimeInterval?
+    public var lastObservationTime: Date? { lastObservedAt }
     public init() {}
     public mutating func select(_ epoch: UUID) {
         self.epoch = epoch
