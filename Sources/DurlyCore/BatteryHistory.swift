@@ -53,7 +53,17 @@ public final class BatteryHistory {
                 guard try scalar("PRAGMA user_version") == 5 else { throw HistoryError.unsupportedSchema }
                 return
             }
-            try execute("PRAGMA journal_mode=WAL")
+            // Reject unsupported databases before changing their journal mode.
+            guard (0...5).contains(try scalar("PRAGMA user_version")) else {
+                throw HistoryError.unsupportedSchema
+            }
+            try statement("PRAGMA journal_mode=WAL") { stmt in
+                let result = sqlite3_step(stmt)
+                guard result == SQLITE_ROW, let mode = sqlite3_column_text(stmt, 0),
+                      String(cString: mode).lowercased() == "wal" else {
+                    throw HistoryError.sqlite(result == SQLITE_ROW ? SQLITE_ERROR : result)
+                }
+            }
             try execute("BEGIN IMMEDIATE")
             do {
                 let version = try scalar("PRAGMA user_version")
