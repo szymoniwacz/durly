@@ -43,6 +43,26 @@ public extension BatteryProvider {
     var batteryIdentity: String? { nil }
 }
 
+// Reject placeholder or conflicting evidence rather than matching a different
+// physical battery. Raw serials remain transient and are never exported.
+public enum BatteryIdentityEvidence {
+    public static func serial(registry: [String: Any]) -> String? {
+        let candidates = ["BatterySerialNumber", "Serial"].compactMap { key -> String? in
+            guard let raw = registry[key] as? String else { return nil }
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = value.lowercased()
+            guard (4...128).contains(value.count),
+                  !["unknown", "none", "n/a", "not available", "default", "invalid", "undefined", "null", "123456789", "1234567890", "0123456789"].contains(lower),
+                  Set(lower).count > 1,
+                  value.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+            else { return nil }
+            return value
+        }
+        let unique = Set(candidates)
+        return unique.count == 1 ? unique.first : nil
+    }
+}
+
 public enum BatteryReadError: Error { case unavailable }
 
 public enum BatteryDecoder {
