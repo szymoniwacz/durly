@@ -1,7 +1,7 @@
 import Foundation
 
-// A fresh session requires explicit epoch confirmation when hardware identity
-// is not established. No identity is inferred from capacity or cycle count.
+// Recording sessions are isolated when identity is unavailable.
+// No identity is inferred from capacity or cycle count.
 public struct HistoryCapture {
     public private(set) var epoch: UUID?
     private var last: BatterySnapshot?
@@ -39,6 +39,7 @@ public struct HistoryCapture {
         return elapsed >= 1 && (
             sample.externalPower != last.externalPower || sample.isCharging != last.isCharging ||
              sample.condition != last.condition || sample.percentage != last.percentage ||
+             sample.provenance != last.provenance ||
              sample.cycles != last.cycles || sample.currentCapacity != last.currentCapacity ||
              sample.maxCapacity != last.maxCapacity || sample.designCapacity != last.designCapacity ||
              sample.temperatureCelsius != last.temperatureCelsius ||
