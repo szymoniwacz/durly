@@ -37,6 +37,7 @@ final class PopoverModel: ObservableObject {
     private var historyLimit = 20
     @Published private(set) var exportingHistory = false
     private var historyVisible = false
+    private var sleeping = false
 
     func setHistoryVisible(_ visible: Bool) {
         historyVisible = visible
@@ -235,7 +236,7 @@ final class PopoverModel: ObservableObject {
 
     // Explicit, one-shot diagnostic only; never poll the private driver.
     func probeSMC() {
-        guard canProbeSMC, !smcProbeRunning, !smcProbeBlocked else { return }
+        guard !sleeping, canProbeSMC, !smcProbeRunning, !smcProbeBlocked else { return }
         let probeEpoch = capture.epoch
         let probeSession = recordingSession
         let probeStarted = Date()
@@ -289,6 +290,7 @@ final class PopoverModel: ObservableObject {
     }
 
     func refresh() {
+        guard !sleeping else { return }
         monitor.refresh()
         snapshot = BatteryPresentation.fresh(monitor.snapshot, settings: settings)
         if snapshot?.percentage == nil { suspendHistory() } else { ensureRecording() }
@@ -306,7 +308,13 @@ final class PopoverModel: ObservableObject {
         if intervalChanged { refresh() } else { expireStaleSnapshot(); onChange?() }
     }
 
+    func resumeAfterWake() {
+        sleeping = false
+        refresh()
+    }
+
     func invalidateSnapshot() {
+        sleeping = true
         suspendHistory(kind: .sleep)
         snapshot = nil
         onChange?()
