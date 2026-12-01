@@ -198,6 +198,7 @@ struct PopoverView: View {
                             metric("Temperature", decimal(sample.temperatureCelsius, " °C"))
                             metric("Current", number(sample.currentMilliamps, " mA"))
                             metric("Voltage", number(sample.voltageMillivolts, " mV"))
+                            metric("Battery power", decimal(sample.batteryPowerWatts, " W"))
                             metric("Cycles", number(sample.cycles))
                             metric("AC / Charging", yesNo(sample.externalPower) + " / " + yesNo(sample.isCharging))
                             Group {
@@ -249,6 +250,8 @@ struct PopoverView: View {
             metric("Raw charge ratio", decimal(model.snapshot?.rawChargePercentage, "%"))
             metric("Current", number(model.snapshot?.currentMilliamps, " mA"))
             metric("Voltage", number(model.snapshot?.voltageMillivolts, " mV"))
+            metric("Battery power", decimal(model.snapshot?.batteryPowerWatts, " W"))
+            Text("Battery power: positive into battery, negative out. Not adapter or system power.").foregroundColor(.secondary)
             if model.canProbeSMC {
                 Button(model.smcProbeRunning ? "Reading SMC…" : "Read SMC charge keys", action: model.probeSMC)
                     .disabled(model.smcProbeRunning || model.smcProbeBlocked)
