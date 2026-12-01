@@ -11,6 +11,67 @@ import CSQLite
 #endif
 
 final class BatteryTests: XCTestCase {
+    func testSignedBatteryPowerAndInvalidInputs() {
+        let keys = ["currentMilliamps": "IORegistry:Amperage", "voltageMillivolts": "IORegistry:Voltage"]
+        func power(_ current: Int64?, _ voltage: Int?, _ source: [String: String]? = nil) -> Double? {
+            BatterySnapshot.signedBatteryPower(currentMilliamps: current, voltageMillivolts: voltage,
+                provenance: source ?? keys)
+        }
+        XCTAssertEqual(power(1000, 12000), 12.0)
+        XCTAssertEqual(power(-1000, 12000), -12.0)
+        XCTAssertEqual(power(0, 12000), 0.0)
+        XCTAssertNil(power(nil, 12000))
+        XCTAssertNil(power(1000, nil))
+        XCTAssertNil(power(1000, 12))
+        XCTAssertNil(power(1000, 12000000))
+        XCTAssertNil(power(1000, 0))
+        XCTAssertNil(power(Int64.max, Int.max))
+        XCTAssertNil(power(Int64.min, 12000))
+        XCTAssertNil(power(1000, 12000, ["currentMilliamps": "Adapter:Current", "voltageMillivolts": "IORegistry:Voltage"]))
+        XCTAssertNil(power(1000, 12000, [:]))
+        let decoded = BatteryDecoder.decode(registry: ["Amperage": NSNumber(value: UInt64(bitPattern: -1000)), "Voltage": 12000], powerSource: [:])
+        XCTAssertEqual(decoded.batteryPowerWatts, -12.0)
+        XCTAssertEqual(decoded.extendedTelemetryVersion, 1)
+        XCTAssertEqual(decoded.provenance?["batteryPowerWatts"], "Derived:IORegistry:Amperage*Voltage/1000000")
+        let missing = BatteryDecoder.decode(registry: ["Voltage": 12000], powerSource: [:])
+        XCTAssertNil(missing.batteryPowerWatts)
+        XCTAssertNil(missing.provenance?["batteryPowerWatts"])
+    }
+
+    func testExtendedTelemetryRoundTripAndLegacyHistory() {
+        let date = Date(timeIntervalSince1970: 1000)
+        let sample = BatteryDecoder.decode(registry: ["Amperage": -500, "Voltage": 12000],
+            powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: date)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(sample)
+            var legacy = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            legacy.removeValue(forKey: "extendedTelemetryVersion")
+            legacy.removeValue(forKey: "batteryPowerWatts")
+            legacy.removeValue(forKey: "provenance")
+            let old = try JSONDecoder().decode(BatterySnapshot.self, from: JSONSerialization.data(withJSONObject: legacy))
+            XCTAssertNil(old.extendedTelemetryVersion)
+            XCTAssertNil(old.batteryPowerWatts)
+            let store = try BatteryHistory(url: folder.appendingPathComponent("history.sqlite"))
+            let epoch = try store.createEpoch(at: date)
+            try store.append(old, epoch: epoch)
+            let next = BatteryDecoder.decode(registry: ["Amperage": -500, "Voltage": 12000],
+                powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: date.addingTimeInterval(5))
+            try store.append(next, epoch: epoch)
+            let records = try store.samples(epoch: epoch)
+            XCTAssertEqual(records, [next, old])
+            let output = folder.appendingPathComponent("history.jsonl")
+            try store.export(epoch: epoch, to: output)
+            let lines = try String(contentsOf: output, encoding: .utf8).split(separator: "\n")
+            let row = try JSONSerialization.jsonObject(with: Data(lines[2].utf8)) as? [String: Any]
+            let payload = row?["snapshot"] as? [String: Any]
+            XCTAssertEqual(payload?["batteryPowerWatts"] as? Double, -6.0)
+            XCTAssertEqual(payload?["extendedTelemetryVersion"] as? Int, 1)
+        } catch { XCTAssertTrue(false) }
+    }
+
     func testBatteryIdentityRejectsAmbiguousAndPlaceholderEvidence() {
         XCTAssertNil(BatteryIdentityEvidence.serial(registry: [:]))
         for placeholder in ["00000000", "unknown", "1234567890", "default", "A\u{0000}B12"] {
