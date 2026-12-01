@@ -41,6 +41,8 @@ public struct HistoryCapture {
             sample.externalPower != last.externalPower || sample.isCharging != last.isCharging ||
              sample.condition != last.condition || sample.percentage != last.percentage ||
              sample.provenance != last.provenance ||
+             sample.extendedTelemetryVersion != last.extendedTelemetryVersion ||
+             sample.batteryPowerWatts != last.batteryPowerWatts ||
              sample.cycles != last.cycles || sample.currentCapacity != last.currentCapacity ||
              sample.maxCapacity != last.maxCapacity || sample.designCapacity != last.designCapacity ||
              sample.temperatureCelsius != last.temperatureCelsius ||
