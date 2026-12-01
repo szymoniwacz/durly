@@ -11,6 +11,17 @@ import CSQLite
 #endif
 
 final class BatteryTests: XCTestCase {
+    func testBatteryIdentityRejectsAmbiguousAndPlaceholderEvidence() {
+        XCTAssertNil(BatteryIdentityEvidence.serial(registry: [:]))
+        for placeholder in ["00000000", "unknown", "1234567890", "default", "A\u{0000}B12"] {
+            XCTAssertNil(BatteryIdentityEvidence.serial(registry: ["Serial": placeholder]))
+        }
+        XCTAssertEqual(BatteryIdentityEvidence.serial(registry: ["BatterySerialNumber": " PACK-A123 ", "Serial": "PACK-A123"]), "PACK-A123")
+        XCTAssertEqual(BatteryIdentityEvidence.serial(registry: ["BatterySerialNumber": "unknown", "Serial": "PACK-A123"]), "PACK-A123")
+        XCTAssertNil(BatteryIdentityEvidence.serial(registry: ["BatterySerialNumber": "PACK-A123", "Serial": "PACK-B123"]))
+        XCTAssertNil(BatteryIdentityEvidence.serial(registry: ["Serial": 123456]))
+    }
+
     func testFailedHistoryMigrationRollsBackSchemaChanges() {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
