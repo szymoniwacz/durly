@@ -1,7 +1,7 @@
 import Foundation
 import CoreFoundation
 
-public struct BatterySnapshot: Equatable {
+public struct BatterySnapshot: Equatable, Codable {
     public let capturedAt: Date
     public let percentage: Int?
     public let externalPower: Bool?
@@ -14,6 +14,8 @@ public struct BatterySnapshot: Equatable {
     public let currentMilliamps: Int64?
     public let voltageMillivolts: Int?
     public let condition: String?
+    // Missing in legacy records; values name the actual selected source/key.
+    public var provenance: [String: String]? = nil
 
     public var rawChargePercentage: Double? {
         guard let current = currentCapacity, let max = maxCapacity, max > 0,
@@ -34,6 +36,31 @@ public struct BatterySnapshot: Equatable {
 
 public protocol BatteryProvider {
     func read() throws -> BatterySnapshot
+    var batteryIdentity: String? { get }
+}
+
+public extension BatteryProvider {
+    var batteryIdentity: String? { nil }
+}
+
+// Reject placeholder or conflicting evidence rather than matching a different
+// physical battery. Raw serials remain transient and are never exported.
+public enum BatteryIdentityEvidence {
+    public static func serial(registry: [String: Any]) -> String? {
+        let candidates = ["BatterySerialNumber", "Serial"].compactMap { key -> String? in
+            guard let raw = registry[key] as? String else { return nil }
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = value.lowercased()
+            guard (4...128).contains(value.count),
+                  !["unknown", "none", "n/a", "not available", "default", "invalid", "undefined", "null", "123456789", "1234567890", "0123456789"].contains(lower),
+                  Set(lower).count > 1,
+                  value.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+            else { return nil }
+            return value
+        }
+        let unique = Set(candidates)
+        return unique.count == 1 ? unique.first : nil
+    }
 }
 
 public enum BatteryReadError: Error { case unavailable }
@@ -94,7 +121,7 @@ public enum BatteryDecoder {
         let partialMax = positive(registry[useRaw ? "AppleRawMaxCapacity" : "MaxCapacity"])
         let selectedCurrent = pair?.0 ?? (partialMax == nil ? partialCurrent : nil)
         let selectedMax = pair?.1 ?? partialMax
-        return BatterySnapshot(
+        var snapshot = BatterySnapshot(
             capturedAt: capturedAt, percentage: displayed, externalPower: source,
             isCharging: boolean(powerSource["Is Charging"]) ?? boolean(registry["IsCharging"]),
             cycles: integer(registry["CycleCount"]),
@@ -107,17 +134,40 @@ public enum BatteryDecoder {
                 ?? registry["BatteryHealth"] as? String
                 ?? registry["BatteryHealthCondition"] as? String
         )
+        var provenance: [String: String] = [:]
+        if displayed != nil { provenance["percentage"] = "IOPS:Current Capacity/Max Capacity" }
+        if source != nil {
+            provenance["externalPower"] = ["AC Power", "Battery Power"].contains(powerSource["Power Source State"] as? String ?? "")
+                ? "IOPS:Power Source State" : "IORegistry:ExternalConnected"
+        }
+        if snapshot.isCharging != nil {
+            provenance["isCharging"] = boolean(powerSource["Is Charging"]) != nil ? "IOPS:Is Charging" : "IORegistry:IsCharging"
+        }
+        if selectedCurrent != nil { provenance["currentCapacity"] = useRaw ? "IORegistry:AppleRawCurrentCapacity" : "IORegistry:CurrentCapacity" }
+        if selectedMax != nil { provenance["maxCapacity"] = useRaw ? "IORegistry:AppleRawMaxCapacity" : "IORegistry:MaxCapacity" }
+        if snapshot.cycles != nil { provenance["cycles"] = "IORegistry:CycleCount" }
+        if snapshot.designCapacity != nil { provenance["designCapacity"] = "IORegistry:DesignCapacity" }
+        if snapshot.temperatureCelsius != nil { provenance["temperatureCelsius"] = "IORegistry:Temperature" }
+        if snapshot.currentMilliamps != nil { provenance["currentMilliamps"] = "IORegistry:Amperage" }
+        if snapshot.voltageMillivolts != nil { provenance["voltageMillivolts"] = "IORegistry:Voltage" }
+        if snapshot.condition != nil {
+            provenance["condition"] = powerSource["BatteryHealth"] is String ? "IOPS:BatteryHealth"
+                : registry["BatteryHealth"] is String ? "IORegistry:BatteryHealth" : "IORegistry:BatteryHealthCondition"
+        }
+        snapshot.provenance = provenance
+        return snapshot
     }
 }
 
 public final class BatteryMonitor {
     public private(set) var snapshot: BatterySnapshot?
     public private(set) var failed = false
+    public private(set) var batteryIdentity: String?
     private let provider: BatteryProvider
     public init(provider: BatteryProvider) { self.provider = provider }
     public func refresh() {
-        do { snapshot = try provider.read(); failed = false }
-        catch { snapshot = nil; failed = true }
+        do { snapshot = try provider.read(); batteryIdentity = provider.batteryIdentity; failed = false }
+        catch { snapshot = nil; batteryIdentity = nil; failed = true }
     }
     public func freshSnapshot(at now: Date = Date()) -> BatterySnapshot? {
         guard !failed, let value = snapshot, !value.isStale(at: now) else { return nil }

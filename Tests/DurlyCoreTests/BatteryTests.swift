@@ -4,8 +4,351 @@ import Dispatch
 import XCTest
 #endif
 import DurlyCore
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 
 final class BatteryTests: XCTestCase {
+    func testBatteryIdentityRejectsAmbiguousAndPlaceholderEvidence() {
+        XCTAssertNil(BatteryIdentityEvidence.serial(registry: [:]))
+        for placeholder in ["00000000", "unknown", "1234567890", "default", "A\u{0000}B12"] {
+            XCTAssertNil(BatteryIdentityEvidence.serial(registry: ["Serial": placeholder]))
+        }
+        XCTAssertEqual(BatteryIdentityEvidence.serial(registry: ["BatterySerialNumber": " PACK-A123 ", "Serial": "PACK-A123"]), "PACK-A123")
+        XCTAssertEqual(BatteryIdentityEvidence.serial(registry: ["BatterySerialNumber": "unknown", "Serial": "PACK-A123"]), "PACK-A123")
+        XCTAssertNil(BatteryIdentityEvidence.serial(registry: ["BatterySerialNumber": "PACK-A123", "Serial": "PACK-B123"]))
+        XCTAssertNil(BatteryIdentityEvidence.serial(registry: ["Serial": 123456]))
+    }
+
+    func testFailedHistoryMigrationRollsBackSchemaChanges() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("history.sqlite")
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+            // v1 with a conflicting index: migration must roll back the table
+            // creation and keep the original version and contents intact.
+            let sql = "CREATE TABLE battery_epoch(id TEXT PRIMARY KEY, created_at REAL NOT NULL);" +
+                "CREATE TABLE sample(id INTEGER PRIMARY KEY, epoch TEXT NOT NULL REFERENCES battery_epoch(id), captured_at REAL NOT NULL, payload TEXT NOT NULL, UNIQUE(epoch,captured_at));" +
+                "CREATE INDEX history_event_epoch ON sample(epoch);" +
+                "INSERT INTO battery_epoch VALUES ('preserved',1000);" +
+                "PRAGMA user_version=1;"
+            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
+            do {
+                _ = try BatteryHistory(url: url)
+                XCTAssertTrue(false)
+            } catch {}
+            db = nil
+            XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            func scalar(_ sql: String) -> Int64 {
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return -1 }
+                defer { sqlite3_finalize(statement) }
+                guard sqlite3_step(statement) == SQLITE_ROW else { return -1 }
+                return sqlite3_column_int64(statement, 0)
+            }
+            XCTAssertEqual(scalar("PRAGMA user_version"), 1)
+            XCTAssertEqual(scalar("SELECT COUNT(*) FROM battery_epoch WHERE id='preserved'"), 1)
+            XCTAssertEqual(scalar("SELECT COUNT(*) FROM sqlite_master WHERE name='history_event'"), 0)
+        } catch { XCTAssertTrue(false) }
+    }
+
+    func testHistoryPreservesTelemetryProvenanceAndLegacyAvailability() {
+        let date = Date(timeIntervalSince1970: 1000)
+        let first = BatteryDecoder.decode(registry: ["CurrentCapacity": 80, "MaxCapacity": 100],
+            powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: date)
+        let second = BatteryDecoder.decode(registry: ["AppleRawCurrentCapacity": 80, "AppleRawMaxCapacity": 100],
+            powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: date.addingTimeInterval(5))
+        XCTAssertEqual(first.provenance?["maxCapacity"], "IORegistry:MaxCapacity")
+        XCTAssertEqual(second.provenance?["maxCapacity"], "IORegistry:AppleRawMaxCapacity")
+        XCTAssertNil(second.provenance?["temperatureCelsius"])
+        var gate = HistoryCapture()
+        gate.select(UUID())
+        gate.recorded(first, uptime: 100)
+        XCTAssertTrue(gate.shouldCapture(second, uptime: 105, now: second.capturedAt))
+        do {
+            let encoded = try JSONEncoder().encode(first)
+            let decoded = try JSONDecoder().decode(BatterySnapshot.self, from: encoded)
+            XCTAssertEqual(decoded, first)
+            var legacy = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
+            legacy.removeValue(forKey: "provenance")
+            let restored = try JSONDecoder().decode(BatterySnapshot.self, from: JSONSerialization.data(withJSONObject: legacy))
+            XCTAssertNil(restored.provenance)
+            XCTAssertEqual(restored.maxCapacity, first.maxCapacity)
+        } catch { XCTAssertTrue(false) }
+    }
+
+    func testSessionRestartReplacementAndReinstallation() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("history.sqlite")
+            let store = try BatteryHistory(url: url)
+            func sample(_ seconds: Double) -> BatterySnapshot {
+                BatteryDecoder.decode(registry: [:], powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: Date(timeIntervalSince1970: seconds))
+            }
+            let a = try store.beginSession(identity: "A", sample: sample(1000), session: UUID())
+            let b = try store.beginSession(identity: "B", sample: sample(1010), session: UUID())
+            let reopened = try BatteryHistory(url: url)
+            let session = UUID()
+            let restored = try reopened.beginSession(identity: "A", sample: sample(1020), session: session)
+            XCTAssertEqual(restored, a)
+            let current = try reopened.latestEpoch()
+            XCTAssertEqual(current, a)
+            let samples = try reopened.samples(epoch: a)
+            XCTAssertEqual(samples.count, 2)
+            let events = try reopened.events(epoch: a)
+            XCTAssertEqual(events.first?.session, session)
+            do {
+                try reopened.deleteArchivedEpoch(a)
+                XCTAssertTrue(false)
+            } catch {}
+            // Duplicate timestamp fails after start event insertion: the whole
+            // transaction must roll back, including the current pointer.
+            _ = try reopened.beginSession(identity: "B", sample: sample(1030), session: UUID())
+            do {
+                _ = try reopened.beginSession(identity: "A", sample: sample(1020), session: session)
+                XCTAssertTrue(false)
+            } catch {}
+            let after = try reopened.latestEpoch()
+            XCTAssertEqual(after, b)
+            let afterEvents = try reopened.events(epoch: a)
+            XCTAssertEqual(afterEvents, events)
+            let overlapSession = UUID()
+            let overlap = try reopened.beginSession(identity: "A", sample: sample(1020), session: overlapSession)
+            XCTAssertEqual(overlap, a)
+            let records = try reopened.sampleRecords(epoch: a)
+            XCTAssertEqual(records.count, 3)
+            XCTAssertEqual(records.first?.session, overlapSession)
+            XCTAssertEqual(Set(records.map { $0.id }).count, 3)
+            let unknownA = try reopened.beginSession(identity: nil, sample: sample(1040), session: UUID())
+            let unknownB = try reopened.beginSession(identity: nil, sample: sample(1050), session: UUID())
+            XCTAssertTrue(unknownA != unknownB)
+            let epochs = try reopened.epochs()
+            XCTAssertEqual(epochs.count, 4)
+        } catch { XCTAssertTrue(false) }
+    }
+
+    func testObservationContinuityIncludesUnchangedSamples() {
+        var gate = HistoryCapture()
+        func sample(_ seconds: Double) -> BatterySnapshot {
+            BatteryDecoder.decode(registry: [:], powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: Date(timeIntervalSince1970: seconds))
+        }
+        gate.select(UUID())
+        gate.recorded(sample(1000), uptime: 100)
+        for i in 1...12 {
+            let time = Double(i * 5)
+            let next = sample(1000 + time)
+            XCTAssertTrue(!gate.clockRegressed(next, uptime: 100 + time))
+            XCTAssertTrue(!gate.shouldCapture(next, uptime: 100 + time, now: next.capturedAt))
+            gate.observed(next, uptime: 100 + time)
+        }
+        XCTAssertTrue(gate.clockRegressed(sample(1100), uptime: 165))
+        XCTAssertTrue(gate.clockRegressed(sample(1050), uptime: 165))
+        XCTAssertTrue(gate.clockRegressed(sample(1080), uptime: 180))
+        gate.suspend()
+        gate.select(UUID())
+        XCTAssertTrue(gate.shouldCapture(sample(1080), uptime: 180, now: sample(1080).capturedAt))
+    }
+
+    func testAutomaticBatteryIdentityPreservesLegacyHistory() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let store = try BatteryHistory(url: url)
+            let date = Date()
+            let legacy = try store.createEpoch(at: date)
+            let first = try store.resolveEpoch(identity: "test-identity-A", at: date)
+            let reopened = try BatteryHistory(url: url)
+            let same = try reopened.resolveEpoch(identity: "test-identity-A", at: date)
+            let replacement = try reopened.resolveEpoch(identity: "test-identity-B", at: date)
+            XCTAssertTrue(legacy != first)
+            XCTAssertEqual(first, same)
+            XCTAssertTrue(replacement != first)
+            let epochs = try reopened.epochs()
+            XCTAssertEqual(epochs.map { $0.id }, [replacement, first, legacy])
+        } catch { XCTAssertTrue(false) }
+    }
+
+    func testHistoryMigratesExistingDatabaseAndExportsArchive() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("history.sqlite")
+            let old = UUID()
+            let date = Date(timeIntervalSince1970: 1234.125)
+            let sample = BatteryDecoder.decode(registry: ["MaxCapacity": 4552], powerSource: [:], capturedAt: date)
+            let payload = String(decoding: try JSONEncoder().encode(sample), as: UTF8.self)
+            var raw: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(url.path, &raw), SQLITE_OK)
+            let sql = "CREATE TABLE battery_epoch(id TEXT PRIMARY KEY, created_at REAL NOT NULL);" +
+                "CREATE TABLE sample(id INTEGER PRIMARY KEY, epoch TEXT NOT NULL REFERENCES battery_epoch(id), captured_at REAL NOT NULL, payload TEXT NOT NULL, UNIQUE(epoch,captured_at));" +
+                "INSERT INTO battery_epoch VALUES ('" + old.uuidString + "',1234.125);" +
+                "INSERT INTO sample(epoch,captured_at,payload) VALUES ('" + old.uuidString + "',1234.125,'" + payload + "');" +
+                "PRAGMA user_version=1;"
+            XCTAssertEqual(sqlite3_exec(raw, sql, nil, nil, nil), SQLITE_OK)
+            XCTAssertEqual(sqlite3_close(raw), SQLITE_OK)
+            let store = try BatteryHistory(url: url)
+            let migrated = try store.samples(epoch: old)
+            XCTAssertEqual(migrated, [sample])
+            let current = try store.createEpoch(at: date.addingTimeInterval(60))
+            let session = UUID()
+            try store.appendEvent(epoch: current, at: date, kind: .recordingStarted, session: session)
+            try store.append(sample, epoch: current, session: session)
+            try store.appendEvent(epoch: old, at: date, kind: .recordingStopped)
+            let output = folder.appendingPathComponent("archive.jsonl")
+            try store.export(epoch: old, to: output)
+            let lines = try String(contentsOf: output, encoding: .utf8).split(separator: "\n")
+            XCTAssertEqual(lines.count, 3)
+            let legacy = try JSONSerialization.jsonObject(with: Data(lines[1].utf8)) as? [String: Any]
+            XCTAssertNil(legacy?["session"])
+            let currentOutput = folder.appendingPathComponent("current.jsonl")
+            let reopened = try BatteryHistory(url: url)
+            try reopened.export(epoch: current, to: currentOutput)
+            let currentLines = try String(contentsOf: currentOutput, encoding: .utf8).split(separator: "\n")
+            XCTAssertEqual(currentLines.count, 3)
+            for line in currentLines.dropFirst() {
+                let record = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+                XCTAssertEqual(record?["session"] as? String, session.uuidString)
+            }
+            XCTAssertTrue(lines.allSatisfy { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) != nil })
+            do {
+                try store.export(epoch: old, to: output)
+                XCTAssertTrue(false)
+            } catch {}
+            do {
+                try store.deleteArchivedEpoch(current)
+                XCTAssertTrue(false)
+            } catch {}
+            try store.deleteArchivedEpoch(old)
+            let remaining = try store.epochs()
+            XCTAssertEqual(remaining.map { $0.id }, [current])
+            let removed = try store.samples(epoch: old)
+            let events = try store.events(epoch: old)
+            let preserved = try store.samples(epoch: current)
+            XCTAssertTrue(removed.isEmpty)
+            XCTAssertTrue(events.isEmpty)
+            XCTAssertEqual(preserved, [sample])
+        } catch { XCTAssertTrue(false) }
+    }
+
+    func testHistoryRejectsFutureSchemaAndInvalidPath() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var raw: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &raw), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(raw, "PRAGMA user_version=99", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(raw), SQLITE_OK)
+        do {
+            _ = try BatteryHistory(url: url)
+            XCTAssertTrue(false)
+        } catch {}
+        do {
+            _ = try BatteryHistory(url: url.appendingPathComponent("invalid.sqlite"))
+            XCTAssertTrue(false)
+        } catch {}
+    }
+
+    func testHistoryEventsPersistAndRemainSeparated() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let store = try BatteryHistory(url: url)
+            let date = Date(timeIntervalSince1970: 1000.125)
+            let old = try store.createEpoch(at: date)
+            let new = try store.createEpoch(at: date.addingTimeInterval(100))
+            let session = UUID()
+            try store.appendEvent(epoch: old, at: date, kind: .recordingStarted, session: session)
+            try store.appendEvent(epoch: old, at: date.addingTimeInterval(1), kind: .manualSMC, detail: "BCLM: 76", session: session)
+            try store.appendEvent(epoch: old, at: date.addingTimeInterval(2), kind: .sleep, session: session)
+            let reopened = try BatteryHistory(url: url)
+            let events = try reopened.events(epoch: old)
+            let newEvents = try reopened.events(epoch: new)
+            XCTAssertEqual(events.map { $0.kind }, [.sleep, .manualSMC, .recordingStarted])
+            XCTAssertEqual(events.map { $0.session }, [session, session, session])
+            XCTAssertEqual(events.last?.capturedAt, date)
+            XCTAssertEqual(events[1].detail, "BCLM: 76")
+            XCTAssertTrue(newEvents.isEmpty)
+            do {
+                try reopened.appendEvent(epoch: UUID(), at: date, kind: .sleep)
+                XCTAssertTrue(false)
+            } catch {}
+        } catch { XCTAssertTrue(false) }
+    }
+
+    func testHistoryCaptureRequiresConfirmationAndBoundsSampling() {
+        var gate = HistoryCapture()
+        let t = Date(timeIntervalSince1970: 1000)
+        func sample(_ offset: Double, _ ac: Bool) -> BatterySnapshot {
+            BatteryDecoder.decode(registry: ["ExternalConnected": ac],
+                powerSource: ["Current Capacity": 80, "Max Capacity": 100],
+                capturedAt: t.addingTimeInterval(offset))
+        }
+        let first = sample(0, true)
+        XCTAssertTrue(!gate.shouldCapture(first, uptime: 100, now: t))
+        gate.select(UUID())
+        XCTAssertTrue(gate.shouldCapture(first, uptime: 100, now: t))
+        gate.recorded(first, uptime: 100)
+        XCTAssertTrue(!gate.shouldCapture(sample(10, true), uptime: 110, now: t.addingTimeInterval(10)))
+        XCTAssertTrue(gate.shouldCapture(sample(10, false), uptime: 110, now: t.addingTimeInterval(10)))
+        XCTAssertTrue(!gate.shouldCapture(sample(60, true), uptime: 160, now: t.addingTimeInterval(60)))
+        XCTAssertTrue(!gate.shouldCapture(sample(3600, true), uptime: 3700, now: t.addingTimeInterval(3600)))
+        XCTAssertTrue(!gate.shouldCapture(first, uptime: 161, now: t.addingTimeInterval(61)))
+        let changed = BatteryDecoder.decode(registry: ["ExternalConnected": true, "Voltage": 11800],
+            powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: t.addingTimeInterval(5))
+        XCTAssertTrue(gate.shouldCapture(changed, uptime: 105, now: t.addingTimeInterval(5)))
+        gate.suspend()
+        XCTAssertTrue(!gate.shouldCapture(sample(60, true), uptime: 160, now: t.addingTimeInterval(60)))
+    }
+
+    func testHistoryPersistenceAndEpochSeparation() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let date = Date(timeIntervalSince1970: 1000)
+            let old = BatteryDecoder.decode(registry: ["MaxCapacity": 4552], powerSource: [:], capturedAt: date)
+            let new = BatteryDecoder.decode(registry: ["MaxCapacity": 8600], powerSource: [:], capturedAt: date)
+            let store = try BatteryHistory(url: url)
+            let a = try store.createEpoch(at: date)
+            let b = try store.createEpoch(at: date)
+            try store.append(old, epoch: a)
+            try store.append(new, epoch: b)
+            let reopened = try BatteryHistory(url: url)
+            let latest = try reopened.latestEpoch()
+            XCTAssertEqual(latest, b)
+            let oldSamples = try reopened.samples(epoch: a)
+            let newSamples = try reopened.samples(epoch: b)
+            XCTAssertEqual(oldSamples, [old])
+            XCTAssertEqual(newSamples, [new])
+            XCTAssertNil(newSamples.first?.temperatureCelsius)
+            do {
+                try reopened.append(new, epoch: a)
+                XCTAssertTrue(false)
+            } catch {}
+            do {
+                try reopened.append(new, epoch: UUID())
+                XCTAssertTrue(false)
+            } catch {}
+            let epochs = try reopened.epochs()
+            XCTAssertEqual(epochs.map { $0.id }, [b, a])
+            XCTAssertEqual(epochs.map { $0.sampleCount }, [1, 1])
+            let baseline = try reopened.observedBaseline(epoch: a)
+            XCTAssertEqual(baseline, old)
+            let unchanged = try reopened.samples(epoch: a)
+            XCTAssertEqual(unchanged, [old])
+        } catch {
+            XCTAssertTrue(false)
+        }
+    }
+
     func testSeparatesDisplayedAndRawPercentagesAndDecodesSignedCurrent() {
         let snapshot = BatteryDecoder.decode(registry: [
             "CurrentCapacity": 3494, "MaxCapacity": 4552, "DesignCapacity": 8600,

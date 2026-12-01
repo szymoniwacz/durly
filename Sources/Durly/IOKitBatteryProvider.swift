@@ -1,10 +1,13 @@
 import Foundation
+import CryptoKit
 import IOKit
 import IOKit.ps
 import DurlyCore
 
-struct IOKitBatteryProvider: BatteryProvider {
+final class IOKitBatteryProvider: BatteryProvider {
+    private(set) var batteryIdentity: String?
     func read() throws -> BatterySnapshot {
+        batteryIdentity = nil
         // Query only the internal battery. No privileged calls or SMC writes.
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef]
@@ -30,6 +33,11 @@ struct IOKitBatteryProvider: BatteryProvider {
                let values = properties?.takeRetainedValue() as? [String: Any] {
                 registry = values
             }
+        }
+        // Use the battery's reported serial, never capacity or cycle count.
+        if let serial = BatteryIdentityEvidence.serial(registry: registry) {
+            batteryIdentity = SHA256.hash(data: Data(("Durly/battery/v1:" + serial).utf8))
+                .map { String(format: "%02x", $0) }.joined()
         }
         return BatteryDecoder.decode(registry: registry, powerSource: powerSource)
     }
