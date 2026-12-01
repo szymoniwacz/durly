@@ -11,6 +11,43 @@ import CSQLite
 #endif
 
 final class BatteryTests: XCTestCase {
+    func testFailedHistoryMigrationRollsBackSchemaChanges() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("history.sqlite")
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+            // v1 with a conflicting index: migration must roll back the table
+            // creation and keep the original version and contents intact.
+            let sql = "CREATE TABLE battery_epoch(id TEXT PRIMARY KEY, created_at REAL NOT NULL);" +
+                "CREATE TABLE sample(id INTEGER PRIMARY KEY, epoch TEXT NOT NULL REFERENCES battery_epoch(id), captured_at REAL NOT NULL, payload TEXT NOT NULL, UNIQUE(epoch,captured_at));" +
+                "CREATE INDEX history_event_epoch ON sample(epoch);" +
+                "INSERT INTO battery_epoch VALUES ('preserved',1000);" +
+                "PRAGMA user_version=1;"
+            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
+            do {
+                _ = try BatteryHistory(url: url)
+                XCTAssertTrue(false)
+            } catch {}
+            db = nil
+            XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            func scalar(_ sql: String) -> Int64 {
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return -1 }
+                defer { sqlite3_finalize(statement) }
+                guard sqlite3_step(statement) == SQLITE_ROW else { return -1 }
+                return sqlite3_column_int64(statement, 0)
+            }
+            XCTAssertEqual(scalar("PRAGMA user_version"), 1)
+            XCTAssertEqual(scalar("SELECT COUNT(*) FROM battery_epoch WHERE id='preserved'"), 1)
+            XCTAssertEqual(scalar("SELECT COUNT(*) FROM sqlite_master WHERE name='history_event'"), 0)
+        } catch { XCTAssertTrue(false) }
+    }
+
     func testHistoryPreservesTelemetryProvenanceAndLegacyAvailability() {
         let date = Date(timeIntervalSince1970: 1000)
         let first = BatteryDecoder.decode(registry: ["CurrentCapacity": 80, "MaxCapacity": 100],
