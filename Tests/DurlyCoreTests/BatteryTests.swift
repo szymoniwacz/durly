@@ -11,6 +11,57 @@ import CSQLite
 #endif
 
 final class BatteryTests: XCTestCase {
+    func testTargetExtendedTelemetryAndChangeCapture() {
+        let date = Date(timeIntervalSince1970: 1000)
+        let registry: [String: Any] = [
+            "Amperage": 0, "Voltage": 12033, "ExternalConnected": true,
+            "BatteryData": ["CellVoltage": [4000, 4022, 4011]],
+            "AdapterDetails": ["Watts": 85], "PermanentFailureStatus": 0, "OperationStatus": 58375
+        ]
+        let source = ["Current Capacity": 91, "Max Capacity": 100]
+        let first = BatteryDecoder.decode(registry: registry, powerSource: source, capturedAt: date)
+        XCTAssertEqual(first.cellVoltagesMillivolts, [4000, 4022, 4011])
+        XCTAssertEqual(first.cellVoltageSpreadMillivolts, 22)
+        XCTAssertEqual(first.adapterRatedWatts, 85)
+        XCTAssertEqual(first.permanentFailureStatus, 0)
+        XCTAssertEqual(first.operationStatus, 58375)
+        XCTAssertEqual(first.batteryPowerWatts, 0)
+        XCTAssertEqual(first.provenance?["cellVoltagesMillivolts"], "IORegistry:BatteryData.CellVoltage")
+        XCTAssertEqual(first.provenance?["adapterRatedWatts"], "IORegistry:AdapterDetails.Watts")
+        var changed = registry
+        changed["BatteryData"] = ["CellVoltage": [4001, 4021, 4011]]
+        let second = BatteryDecoder.decode(registry: changed, powerSource: source, capturedAt: date.addingTimeInterval(5))
+        var gate = HistoryCapture()
+        gate.select(UUID())
+        gate.recorded(first, uptime: 100)
+        XCTAssertTrue(gate.shouldCapture(second, uptime: 105, now: second.capturedAt))
+        do {
+            let restored = try JSONDecoder().decode(BatterySnapshot.self, from: JSONEncoder().encode(first))
+            XCTAssertEqual(restored, first)
+        } catch { XCTAssertTrue(false) }
+    }
+
+    func testExtendedTelemetryRejectsInvalidAndUnavailableFields() {
+        let invalid: [String: Any] = [
+            "Voltage": 12000, "ExternalConnected": false,
+            "BatteryData": ["CellVoltage": [4, 4, 4]],
+            "AdapterDetails": ["Watts": 85], "PermanentFailureStatus": -1, "OperationStatus": Int.max
+        ]
+        let sample = BatteryDecoder.decode(registry: invalid, powerSource: [:])
+        XCTAssertNil(sample.cellVoltagesMillivolts)
+        XCTAssertNil(sample.cellVoltageSpreadMillivolts)
+        XCTAssertNil(sample.adapterRatedWatts)
+        XCTAssertNil(sample.permanentFailureStatus)
+        XCTAssertNil(sample.operationStatus)
+        XCTAssertNil(sample.provenance?["cellVoltagesMillivolts"])
+        let mismatch = BatteryDecoder.decode(registry: ["Voltage": 12000, "BatteryData": ["CellVoltage": [4000, 4000]]], powerSource: [:])
+        XCTAssertNil(mismatch.cellVoltagesMillivolts)
+        let malformed = BatteryDecoder.decode(registry: ["Voltage": 12000, "BatteryData": ["CellVoltage": [4000, true, 4000] as [Any]]], powerSource: [:])
+        XCTAssertNil(malformed.cellVoltagesMillivolts)
+        let invalidRating = BatteryDecoder.decode(registry: ["ExternalConnected": true, "AdapterDetails": ["Watts": 85000]], powerSource: [:])
+        XCTAssertNil(invalidRating.adapterRatedWatts)
+    }
+
     func testSignedBatteryPowerAndInvalidInputs() {
         let keys = ["currentMilliamps": "IORegistry:Amperage", "voltageMillivolts": "IORegistry:Voltage"]
         func power(_ current: Int64?, _ voltage: Int?, _ source: [String: String]? = nil) -> Double? {
