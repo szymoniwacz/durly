@@ -11,6 +11,73 @@ import CSQLite
 #endif
 
 final class BatteryTests: XCTestCase {
+    func testSessionRestartReplacementAndReinstallation() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("history.sqlite")
+            let store = try BatteryHistory(url: url)
+            func sample(_ seconds: Double) -> BatterySnapshot {
+                BatteryDecoder.decode(registry: [:], powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: Date(timeIntervalSince1970: seconds))
+            }
+            let a = try store.beginSession(identity: "A", sample: sample(1000), session: UUID())
+            let b = try store.beginSession(identity: "B", sample: sample(1010), session: UUID())
+            let reopened = try BatteryHistory(url: url)
+            let session = UUID()
+            let restored = try reopened.beginSession(identity: "A", sample: sample(1020), session: session)
+            XCTAssertEqual(restored, a)
+            let current = try reopened.latestEpoch()
+            XCTAssertEqual(current, a)
+            let samples = try reopened.samples(epoch: a)
+            XCTAssertEqual(samples.count, 2)
+            let events = try reopened.events(epoch: a)
+            XCTAssertEqual(events.first?.session, session)
+            do {
+                try reopened.deleteArchivedEpoch(a)
+                XCTAssertTrue(false)
+            } catch {}
+            // Duplicate timestamp fails after start event insertion: the whole
+            // transaction must roll back, including the current pointer.
+            _ = try reopened.beginSession(identity: "B", sample: sample(1030), session: UUID())
+            do {
+                _ = try reopened.beginSession(identity: "A", sample: sample(1020), session: UUID())
+                XCTAssertTrue(false)
+            } catch {}
+            let after = try reopened.latestEpoch()
+            XCTAssertEqual(after, b)
+            let afterEvents = try reopened.events(epoch: a)
+            XCTAssertEqual(afterEvents, events)
+            let unknownA = try reopened.beginSession(identity: nil, sample: sample(1040), session: UUID())
+            let unknownB = try reopened.beginSession(identity: nil, sample: sample(1050), session: UUID())
+            XCTAssertTrue(unknownA != unknownB)
+            let epochs = try reopened.epochs()
+            XCTAssertEqual(epochs.count, 4)
+        } catch { XCTAssertTrue(false) }
+    }
+
+    func testObservationContinuityIncludesUnchangedSamples() {
+        var gate = HistoryCapture()
+        func sample(_ seconds: Double) -> BatterySnapshot {
+            BatteryDecoder.decode(registry: [:], powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: Date(timeIntervalSince1970: seconds))
+        }
+        gate.select(UUID())
+        gate.recorded(sample(1000), uptime: 100)
+        for i in 1...12 {
+            let time = Double(i * 5)
+            let next = sample(1000 + time)
+            XCTAssertTrue(!gate.clockRegressed(next, uptime: 100 + time))
+            XCTAssertTrue(!gate.shouldCapture(next, uptime: 100 + time, now: next.capturedAt))
+            gate.observed(next, uptime: 100 + time)
+        }
+        XCTAssertTrue(gate.clockRegressed(sample(1100), uptime: 165))
+        XCTAssertTrue(gate.clockRegressed(sample(1050), uptime: 165))
+        XCTAssertTrue(gate.clockRegressed(sample(1080), uptime: 180))
+        gate.suspend()
+        gate.select(UUID())
+        XCTAssertTrue(gate.shouldCapture(sample(1080), uptime: 180, now: sample(1080).capturedAt))
+    }
+
     func testAutomaticBatteryIdentityPreservesLegacyHistory() {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
