@@ -14,9 +14,9 @@ Target: MacBookPro11,5 / Monterey 12.7.6. Read-only AppleSmartBattery and IOPS. 
 | Cycle count | CycleCount | firmware count | Existing target evidence |
 | AC / charging | IOPS, registry fallback | boolean | Existing decoder |
 | Condition | IOPS BatteryHealth, registry fallback | reported text | Existing decoder |
-| Pack flags | candidate numeric flags only | semantics unverified | Not collected |
-| Cell voltage | candidate CellVoltage array | units and cell mapping unverified | Not collected |
-| Adapter rating | candidate AdapterDetails.Watts | nominal rating, not measured draw | Not collected pending device evidence |
+| Pack flags | PermanentFailureStatus, OperationStatus | raw unsigned numeric values, bits uninterpreted | Collected, observed on target |
+| Cell voltage | BatteryData.CellVoltage | mV, original array order, max-minus-min spread | Collected, target sum matches pack voltage |
+| Adapter rating | AdapterDetails.Watts | nominal W, not measured draw; only when AC is reported | Collected, observed 85 W |
 | Manufacture date | candidate ManufactureDate | encoding unverified | Not collected |
 | Resistance | candidate BatteryData.Resistance | units unverified | Not collected |
 
@@ -26,4 +26,8 @@ Snapshot payload version 1 adds optional extendedTelemetryVersion and batteryPow
 
 ## Local evidence collection
 
-Run `bash scripts/probe-extended-telemetry.sh` on the target Mac. It prints only allowlisted numeric/boolean values, candidate key presence/type and numeric cell arrays; it never prints serials, full dictionaries, process details or raw strings. Repeat while plugged in and unplugged to validate direction, units and observed update cadence. Candidate fields are deliberately not persisted until their semantics are established.
+Run `bash scripts/probe-extended-telemetry.sh` on the target Mac. It prints only allowlisted numeric/boolean values, candidate key presence/type and numeric cell arrays; it never prints serials, full dictionaries, process details or raw strings. Repeat while plugged in and unplugged to validate direction, units and observed update cadence. Unsupported manufacture date and resistance remain uncollected. Raw status words are not interpreted as faults.
+
+## Sanitized target evidence — 2026-12-01
+
+Three observations at 15:18:40, 15:18:45 and 15:18:50 UTC on the initial Monterey target, AC connected, not charging: current 0 mA, adapter rating 85 W, failure status 0, operation status 58375. Pack/cells: 12033 mV / [4000,4022,4011]; 12015 mV / [3997,4016,4002] twice. The sum matches pack voltage exactly in all three observations; this supports mV units, not physical cell numbering. Spread is 22 then 19 mV. Cell arrays require 2–8 valid values in 2000–5000 mV and agreement with pack voltage within 200 mV (conservative heuristic, not a safety threshold). Missing or implausible values remain nil. Observed voltage changed within five seconds then stayed constant, so the poll interval is not a guaranteed sensor refresh cadence. ManufactureDate and BatteryData.Resistance were absent. Adapter rating is not measured input power. Signed power with nonzero current still needs target validation.
