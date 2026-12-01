@@ -46,8 +46,8 @@ The build script targets x86_64 macOS 12.0; other models and OS versions are not
 
 History is stored locally in `~/Library/Application Support/Durly/history.sqlite`.
 While recording, Durly observes telemetry approximately every five seconds while awake,
-saves the first valid snapshot of each confirmed session, then saves full snapshots
-only when an observed field changes. Display diagnostics settings do not filter saved fields.
+saves the first valid snapshot of each recording session, then saves full snapshots
+only when an observed field or its source changes. Display diagnostics settings do not filter saved fields.
 No periodic duplicate snapshots or synthetic offline measurements are generated.
 
 Recording starts automatically with valid telemetry.
@@ -59,7 +59,8 @@ do not interpolate them into continuous observations.
 
 View history supports a battery selector, recent samples, events, complete JSON Lines export
 to a new file, and explicitly confirmed deletion of archived batteries only.
-Exports include Unix timestamps in seconds and session IDs where available.
+Exports include Unix timestamps in seconds, stable sample IDs, source keys and session IDs where available. Older records without source metadata remain unknown. Schema v6 preserves samples with overlapping wall-clock timestamps across sessions.
+For backups use the JSON Lines export, or quit Durly before copying the SQLite database and any accompanying WAL/SHM files together. Do not copy only the live database file while recording.
 No automatic retention or deletion is enabled. Storage grows with changes:
 at a sustained five-second change interval, up to roughly 17,280 scheduled samples per day
 (plus manual refreshes), potentially several MB per day depending on payload and SQLite overhead.
