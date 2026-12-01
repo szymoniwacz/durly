@@ -11,6 +11,31 @@ import CSQLite
 #endif
 
 final class BatteryTests: XCTestCase {
+    func testHistoryPreservesTelemetryProvenanceAndLegacyAvailability() {
+        let date = Date(timeIntervalSince1970: 1000)
+        let first = BatteryDecoder.decode(registry: ["CurrentCapacity": 80, "MaxCapacity": 100],
+            powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: date)
+        let second = BatteryDecoder.decode(registry: ["AppleRawCurrentCapacity": 80, "AppleRawMaxCapacity": 100],
+            powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: date.addingTimeInterval(5))
+        XCTAssertEqual(first.provenance?["maxCapacity"], "IORegistry:MaxCapacity")
+        XCTAssertEqual(second.provenance?["maxCapacity"], "IORegistry:AppleRawMaxCapacity")
+        XCTAssertNil(second.provenance?["temperatureCelsius"])
+        var gate = HistoryCapture()
+        gate.select(UUID())
+        gate.recorded(first, uptime: 100)
+        XCTAssertTrue(gate.shouldCapture(second, uptime: 105, now: second.capturedAt))
+        do {
+            let encoded = try JSONEncoder().encode(first)
+            let decoded = try JSONDecoder().decode(BatterySnapshot.self, from: encoded)
+            XCTAssertEqual(decoded, first)
+            var legacy = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
+            legacy.removeValue(forKey: "provenance")
+            let restored = try JSONDecoder().decode(BatterySnapshot.self, from: JSONSerialization.data(withJSONObject: legacy))
+            XCTAssertNil(restored.provenance)
+            XCTAssertEqual(restored.maxCapacity, first.maxCapacity)
+        } catch { XCTAssertTrue(false) }
+    }
+
     func testSessionRestartReplacementAndReinstallation() {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
