@@ -33,10 +33,13 @@ public final class BatteryHistory {
     private let db: OpaquePointer
     private let databaseURL: URL
     private let lock = NSLock()
-    public init(url: URL) throws {
+    public convenience init(url: URL) throws {
+        try self.init(url: url, readOnly: false)
+    }
+    private init(url: URL, readOnly: Bool) throws {
         var handle: OpaquePointer?
         let result = sqlite3_open_v2(url.path, &handle,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
+            (readOnly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)) | SQLITE_OPEN_FULLMUTEX, nil)
         guard result == SQLITE_OK, let opened = handle else {
             if let handle = handle { sqlite3_close(handle) }
             throw HistoryError.sqlite(result)
@@ -46,6 +49,10 @@ public final class BatteryHistory {
         do {
             try check(sqlite3_busy_timeout(db, 2000))
             try execute("PRAGMA foreign_keys=ON")
+            if readOnly {
+                guard try scalar("PRAGMA user_version") == 5 else { throw HistoryError.unsupportedSchema }
+                return
+            }
             try execute("PRAGMA journal_mode=WAL")
             try execute("BEGIN IMMEDIATE")
             do {
@@ -177,14 +184,14 @@ public final class BatteryHistory {
         let id = UUID()
         try execute("BEGIN IMMEDIATE")
         do {
-        try statement("INSERT INTO battery_epoch(id,created_at) VALUES (?,?)") { stmt in
-            try bind(id.uuidString, 1, stmt)
-            try check(sqlite3_bind_double(stmt, 2, date.timeIntervalSince1970))
-            try done(stmt)
-        }
-        try setCurrent(id)
-        try execute("COMMIT")
-        return id
+            try statement("INSERT INTO battery_epoch(id,created_at) VALUES (?,?)") { stmt in
+                try bind(id.uuidString, 1, stmt)
+                try check(sqlite3_bind_double(stmt, 2, date.timeIntervalSince1970))
+                try done(stmt)
+            }
+            try setCurrent(id)
+            try execute("COMMIT")
+            return id
         } catch { try? execute("ROLLBACK"); throw error }
     }
     public func appendEvent(epoch: UUID, at date: Date, kind: HistoryEventKind, detail: String = "", session: UUID? = nil) throws {
@@ -228,7 +235,7 @@ public final class BatteryHistory {
     // Export an immutable, transactionally consistent JSON Lines stream without
     // loading the entire history into memory. The caller supplies a new file.
     public func export(epoch: UUID, to url: URL) throws {
-        let reader = try BatteryHistory(url: databaseURL)
+        let reader = try BatteryHistory(url: databaseURL, readOnly: true)
         try reader.exportSnapshot(epoch: epoch, to: url)
     }
     private func exportSnapshot(epoch: UUID, to url: URL) throws {
