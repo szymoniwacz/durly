@@ -188,7 +188,8 @@ struct PopoverView: View {
             } else if model.recentHistory.isEmpty {
                 Text("No recorded samples yet.").foregroundColor(.secondary)
             } else {
-                ForEach(model.recentHistory, id: \.capturedAt) { sample in
+                ForEach(model.recentHistory) { record in
+                    let sample = record.snapshot
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 4) {
                             metric("Full-charge capacity", number(sample.maxCapacity, " mAh"))
