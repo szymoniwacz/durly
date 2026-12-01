@@ -12,6 +12,12 @@ public struct BatteryEpoch: Identifiable, Equatable {
     public let sampleCount: Int64
 }
 
+public struct HistorySample: Identifiable, Equatable {
+    public let id: Int64
+    public let snapshot: BatterySnapshot
+    public let session: UUID?
+}
+
 public enum HistoryEventKind: String, Codable {
     case recordingStarted, recordingStopped, sleep, telemetryUnavailable, clockChange, replacement, appQuit, manualSMC
 }
@@ -50,11 +56,11 @@ public final class BatteryHistory {
             try check(sqlite3_busy_timeout(db, 2000))
             try execute("PRAGMA foreign_keys=ON")
             if readOnly {
-                guard try scalar("PRAGMA user_version") == 5 else { throw HistoryError.unsupportedSchema }
+                guard try scalar("PRAGMA user_version") == 6 else { throw HistoryError.unsupportedSchema }
                 return
             }
             // Reject unsupported databases before changing their journal mode.
-            guard (0...5).contains(try scalar("PRAGMA user_version")) else {
+            guard (0...6).contains(try scalar("PRAGMA user_version")) else {
                 throw HistoryError.unsupportedSchema
             }
             try statement("PRAGMA journal_mode=WAL") { stmt in
@@ -90,7 +96,17 @@ public final class BatteryHistory {
                     try execute("INSERT INTO history_current SELECT id FROM battery_epoch ORDER BY rowid DESC LIMIT 1")
                     try execute("CREATE INDEX battery_identity_lookup ON battery_epoch(identity)")
                     try execute("PRAGMA user_version=5")
-                } else if version != 5 { throw HistoryError.unsupportedSchema }
+                }
+                if (0...5).contains(version) {
+                    try execute("CREATE TABLE sample_v6(id INTEGER PRIMARY KEY, epoch TEXT NOT NULL REFERENCES battery_epoch(id), captured_at REAL NOT NULL, payload TEXT NOT NULL, session TEXT)")
+                    try execute("INSERT INTO sample_v6(id,epoch,captured_at,payload,session) SELECT id,epoch,captured_at,payload,session FROM sample")
+                    try execute("DROP TABLE sample")
+                    try execute("ALTER TABLE sample_v6 RENAME TO sample")
+                    try execute("CREATE UNIQUE INDEX sample_legacy_timestamp ON sample(epoch,captured_at) WHERE session IS NULL")
+                    try execute("CREATE UNIQUE INDEX sample_session_timestamp ON sample(epoch,session,captured_at) WHERE session IS NOT NULL")
+                    try execute("CREATE INDEX sample_epoch_timestamp ON sample(epoch,captured_at,id)")
+                    try execute("PRAGMA user_version=6")
+                } else if version != 6 { throw HistoryError.unsupportedSchema }
                 try execute("COMMIT")
             } catch { try? execute("ROLLBACK"); throw error }
         } catch { sqlite3_close(db); throw error }
@@ -396,12 +412,15 @@ public final class BatteryHistory {
         }
     }
     public func samples(epoch: UUID, limit: Int = 1000) throws -> [BatterySnapshot] {
+        try sampleRecords(epoch: epoch, limit: limit).map { $0.snapshot }
+    }
+    public func sampleRecords(epoch: UUID, limit: Int = 1000) throws -> [HistorySample] {
         lock.lock(); defer { lock.unlock() }
         guard (1...10000).contains(limit) else { throw HistoryError.invalidSample }
-        return try statement("SELECT payload FROM sample WHERE epoch=? ORDER BY captured_at DESC,id DESC LIMIT ?") { stmt in
+        return try statement("SELECT payload,id,session FROM sample WHERE epoch=? ORDER BY captured_at DESC,id DESC LIMIT ?") { stmt in
             try bind(epoch.uuidString, 1, stmt)
             try check(sqlite3_bind_int64(stmt, 2, Int64(limit)))
-            var values: [BatterySnapshot] = []
+            var values: [HistorySample] = []
             while true {
                 let result = sqlite3_step(stmt)
                 if result == SQLITE_DONE { return values }
@@ -409,7 +428,9 @@ public final class BatteryHistory {
                     throw HistoryError.sqlite(result)
                 }
                 let data = Data(String(cString: value).utf8)
-                values.append(try JSONDecoder().decode(BatterySnapshot.self, from: data))
+                let snapshot = try JSONDecoder().decode(BatterySnapshot.self, from: data)
+                let session = sqlite3_column_text(stmt, 2).flatMap { UUID(uuidString: String(cString: $0)) }
+                values.append(HistorySample(id: sqlite3_column_int64(stmt, 1), snapshot: snapshot, session: session))
             }
         }
     }
