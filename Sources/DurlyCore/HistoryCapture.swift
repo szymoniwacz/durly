@@ -43,6 +43,10 @@ public struct HistoryCapture {
              sample.provenance != last.provenance ||
              sample.extendedTelemetryVersion != last.extendedTelemetryVersion ||
              sample.batteryPowerWatts != last.batteryPowerWatts ||
+             sample.cellVoltagesMillivolts != last.cellVoltagesMillivolts ||
+             sample.adapterRatedWatts != last.adapterRatedWatts ||
+             sample.permanentFailureStatus != last.permanentFailureStatus ||
+             sample.operationStatus != last.operationStatus ||
              sample.cycles != last.cycles || sample.currentCapacity != last.currentCapacity ||
              sample.maxCapacity != last.maxCapacity || sample.designCapacity != last.designCapacity ||
              sample.temperatureCelsius != last.temperatureCelsius ||
