@@ -114,13 +114,20 @@ final class BatteryTests: XCTestCase {
             // transaction must roll back, including the current pointer.
             _ = try reopened.beginSession(identity: "B", sample: sample(1030), session: UUID())
             do {
-                _ = try reopened.beginSession(identity: "A", sample: sample(1020), session: UUID())
+                _ = try reopened.beginSession(identity: "A", sample: sample(1020), session: session)
                 XCTAssertTrue(false)
             } catch {}
             let after = try reopened.latestEpoch()
             XCTAssertEqual(after, b)
             let afterEvents = try reopened.events(epoch: a)
             XCTAssertEqual(afterEvents, events)
+            let overlapSession = UUID()
+            let overlap = try reopened.beginSession(identity: "A", sample: sample(1020), session: overlapSession)
+            XCTAssertEqual(overlap, a)
+            let records = try reopened.sampleRecords(epoch: a)
+            XCTAssertEqual(records.count, 3)
+            XCTAssertEqual(records.first?.session, overlapSession)
+            XCTAssertEqual(Set(records.map { $0.id }).count, 3)
             let unknownA = try reopened.beginSession(identity: nil, sample: sample(1040), session: UUID())
             let unknownB = try reopened.beginSession(identity: nil, sample: sample(1050), session: UUID())
             XCTAssertTrue(unknownA != unknownB)
