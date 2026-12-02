@@ -240,6 +240,9 @@ public final class BatteryHistory {
     public func events(epoch: UUID, limit: Int = 1000) throws -> [HistoryEvent] {
         lock.lock(); defer { lock.unlock() }
         guard (1...10000).contains(limit) else { throw HistoryError.invalidSample }
+        return try eventsUnlocked(epoch: epoch, limit: limit)
+    }
+    private func eventsUnlocked(epoch: UUID, limit: Int) throws -> [HistoryEvent] {
         return try statement("SELECT id,captured_at,kind,detail,session FROM history_event WHERE epoch=? ORDER BY id DESC LIMIT ?") { stmt in
             try bind(epoch.uuidString, 1, stmt)
             try check(sqlite3_bind_int64(stmt, 2, Int64(limit)))
@@ -417,6 +420,9 @@ public final class BatteryHistory {
     public func sampleRecords(epoch: UUID, limit: Int = 1000) throws -> [HistorySample] {
         lock.lock(); defer { lock.unlock() }
         guard (1...10000).contains(limit) else { throw HistoryError.invalidSample }
+        return try sampleRecordsUnlocked(epoch: epoch, limit: limit)
+    }
+    private func sampleRecordsUnlocked(epoch: UUID, limit: Int) throws -> [HistorySample] {
         return try statement("SELECT payload,id,session FROM sample WHERE epoch=? ORDER BY captured_at DESC,id DESC LIMIT ?") { stmt in
             try bind(epoch.uuidString, 1, stmt)
             try check(sqlite3_bind_int64(stmt, 2, Int64(limit)))
@@ -433,5 +439,34 @@ public final class BatteryHistory {
                 values.append(HistorySample(id: sqlite3_column_int64(stmt, 1), snapshot: snapshot, session: session))
             }
         }
+    }
+
+    // Consistent read snapshot on a separate read-only connection. Bounded
+    // input deliberately reports truncation instead of implying full coverage.
+    public func analyticsInput(epoch: UUID, limit: Int = 10000) throws -> AnalyticsInput {
+        guard (1...10000).contains(limit) else { throw HistoryError.invalidSample }
+        let reader = try BatteryHistory(url: databaseURL, readOnly: true)
+        return try reader.analyticsInputUnlocked(epoch: epoch, limit: limit)
+    }
+
+    private func analyticsInputUnlocked(epoch: UUID, limit: Int) throws -> AnalyticsInput {
+        lock.lock(); defer { lock.unlock() }
+        try execute("BEGIN")
+        do {
+            try statement("SELECT id FROM battery_epoch WHERE id=?") { stmt in
+                try bind(epoch.uuidString, 1, stmt)
+                let result = sqlite3_step(stmt)
+                guard result == SQLITE_ROW else {
+                    if result == SQLITE_DONE { throw HistoryError.unknownEpoch }
+                    throw HistoryError.sqlite(result)
+                }
+            }
+            let rows = try sampleRecordsUnlocked(epoch: epoch, limit: limit + 1)
+            let events = try eventsUnlocked(epoch: epoch, limit: limit + 1)
+            let input = AnalyticsInput(epoch: epoch, samples: Array(rows.prefix(limit)),
+                events: Array(events.prefix(limit)), truncated: rows.count > limit || events.count > limit)
+            try execute("COMMIT")
+            return input
+        } catch { try? execute("ROLLBACK"); throw error }
     }
 }
