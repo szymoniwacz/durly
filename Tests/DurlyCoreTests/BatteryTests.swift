@@ -11,6 +11,67 @@ import CSQLite
 #endif
 
 final class BatteryTests: XCTestCase {
+    func testAnalyticsCoverageExposureAndThroughput() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let store = try BatteryHistory(url: folder.appendingPathComponent("history.sqlite"))
+            let start = Date(timeIntervalSince1970: 1000)
+            func sample(_ offset: Double, _ soc: Int, _ temp: Int) -> BatterySnapshot {
+                BatteryDecoder.decode(registry: ["Amperage": -1000, "Voltage": 12000,
+                    "Temperature": temp, "DesignCapacity": 9000, "ExternalConnected": false, "IsCharging": false],
+                    powerSource: ["Current Capacity": soc, "Max Capacity": 100], capturedAt: start.addingTimeInterval(offset))
+            }
+            let session = UUID()
+            let epoch = try store.beginSession(identity: "A", sample: sample(0, 90, 4000), session: session)
+            try store.append(sample(360, 70, 3000), epoch: epoch, session: session)
+            try store.appendEvent(epoch: epoch, at: start.addingTimeInterval(720), kind: .sleep, session: session)
+            let other = try store.beginSession(identity: "B", sample: sample(800, 20, 2000), session: UUID())
+            XCTAssertTrue(other != epoch)
+            let input = try store.analyticsInput(epoch: epoch)
+            let result = BatteryAnalytics.analyze(input, window: DateInterval(start: start, duration: 1000))
+            XCTAssertEqual(result.sampleCount, 2)
+            XCTAssertEqual(result.observedSeconds, 720)
+            XCTAssertEqual(result.unknownSeconds, 280)
+            XCTAssertEqual(result.charge.mean, 80)
+            XCTAssertEqual(result.temperature.mean, 35)
+            XCTAssertEqual(result.jointHighChargeHeatSeconds, 360)
+            XCTAssertEqual(result.chargeBandsSeconds, [0, 360, 360])
+            XCTAssertEqual(result.dischargeMilliampHours, 200)
+            XCTAssertEqual(result.equivalentCycles, 200.0 / 9000)
+            XCTAssertEqual(result.ac.mean, 0)
+            XCTAssertEqual(result.findings.first { $0.kind == .highTemperature }?.state, .normal)
+            let truncated = try store.analyticsInput(epoch: epoch, limit: 1)
+            XCTAssertTrue(truncated.truncated)
+            XCTAssertEqual(truncated.samples.count, 1)
+        } catch { XCTAssertTrue(false) }
+    }
+
+    func testAnalyticsUnclosedLegacyAndClockOverlap() {
+        let start = Date(timeIntervalSince1970: 1000)
+        let a = UUID(), b = UUID()
+        func row(_ id: Int64, _ offset: Double, _ session: UUID?) -> HistorySample {
+            HistorySample(id: id, snapshot: BatteryDecoder.decode(registry: [:],
+                powerSource: ["Current Capacity": 80, "Max Capacity": 100], capturedAt: start.addingTimeInterval(offset)), session: session)
+        }
+        func event(_ id: Int64, _ offset: Double, _ kind: HistoryEventKind, _ session: UUID) -> HistoryEvent {
+            HistoryEvent(id: id, capturedAt: start.addingTimeInterval(offset), kind: kind, detail: "", session: session)
+        }
+        let window = DateInterval(start: start, duration: 100)
+        let open = AnalyticsInput(epoch: UUID(), samples: [row(1, 0, a), row(2, 20, a), row(3, 80, nil)],
+            events: [event(1, 0, .recordingStarted, a)])
+        let result = BatteryAnalytics.analyze(open, window: window)
+        XCTAssertEqual(result.observedSeconds, 20)
+        XCTAssertNil(result.dischargeMilliampHours)
+        XCTAssertEqual(result.findings.first { $0.kind == .highTemperature }?.state, .unknown)
+        let overlap = AnalyticsInput(epoch: UUID(),
+            samples: [row(1, 0, a), row(2, 10, b)],
+            events: [event(1, 0, .recordingStarted, a), event(2, 30, .clockChange, a),
+                     event(3, 10, .recordingStarted, b), event(4, 40, .appQuit, b)])
+        XCTAssertEqual(BatteryAnalytics.analyze(overlap, window: window).observedSeconds, 0)
+    }
+
     func testTargetExtendedTelemetryAndChangeCapture() {
         let date = Date(timeIntervalSince1970: 1000)
         let registry: [String: Any] = [
