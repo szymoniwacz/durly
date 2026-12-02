@@ -92,8 +92,10 @@ public enum BatteryAnalytics {
             let endings = markers.filter { $0.kind != .recordingStarted && $0.kind != .manualSMC }
             guard endings.count <= 1, endings.first.map({ $0.id > start.id }) ?? true else { continue }
             let end = endings.first?.capturedAt
-            guard ordered.allSatisfy({ $0.snapshot.capturedAt >= start.capturedAt && (end.map { stop in $0.snapshot.capturedAt <= stop } ?? true) }) else { continue }
-            guard zip(ordered, ordered.dropFirst()).allSatisfy({ $0.snapshot.capturedAt < $1.snapshot.capturedAt }) else { continue }
+            guard ordered.allSatisfy({ row in
+                row.snapshot.capturedAt >= start.capturedAt && (end.map { row.snapshot.capturedAt <= $0 } ?? true)
+            }) else { continue }
+            guard zip(ordered, ordered.dropFirst()).allSatisfy({ pair in pair.0.snapshot.capturedAt < pair.1.snapshot.capturedAt }) else { continue }
             for i in ordered.indices {
                 let snapshot = ordered[i].snapshot
                 guard let next = i + 1 < ordered.count ? ordered[i + 1].snapshot.capturedAt : end else { continue }
