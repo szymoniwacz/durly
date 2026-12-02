@@ -189,36 +189,43 @@ struct PopoverView: View {
                 Text("No recorded samples yet.").foregroundColor(.secondary)
             } else {
                 ForEach(model.recentHistory) { record in
-                    let sample = record.snapshot
-                    DisclosureGroup {
-                        VStack(alignment: .leading, spacing: 4) {
-                            metric("Full-charge capacity", number(sample.maxCapacity, " mAh"))
-                            metric("Current capacity", number(sample.currentCapacity, " mAh"))
-                            metric("Design capacity", number(sample.designCapacity, " mAh"))
-                            metric("Temperature", decimal(sample.temperatureCelsius, " °C"))
-                            metric("Current", number(sample.currentMilliamps, " mA"))
-                            metric("Voltage", number(sample.voltageMillivolts, " mV"))
-                            metric("Cycles", number(sample.cycles))
-                            metric("AC / Charging", yesNo(sample.externalPower) + " / " + yesNo(sample.isCharging))
-                            Group {
-                                metric("Health", sample.condition ?? "Unavailable")
-                                metric("Raw charge ratio", decimal(sample.rawChargePercentage, "%"))
-                                metric("Capacity retention", decimal(sample.capacityRetention, "%"))
-                            }
-                        }.padding(.vertical, 4)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(DateFormatter.localizedString(from: sample.capturedAt, dateStyle: .short, timeStyle: .medium))
-                                .font(.caption).foregroundColor(.secondary)
-                            Text(number(sample.percentage, "%") + "  ·  " + number(sample.maxCapacity, " mAh") + "  ·  " + decimal(sample.temperatureCelsius, " °C"))
-                                .font(.callout).monospacedDigit()
-                        }
-                    }
+                    historySampleRow(record.snapshot)
                     Divider()
                 }
                 if model.canShowMoreHistory {
                     Button("Show older samples", action: model.showMoreHistory)
                 }
+            }
+        }
+    }
+
+    private func historySampleRow(_ sample: BatterySnapshot) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 4) {
+                Group {
+                    metric("Full-charge capacity", number(sample.maxCapacity, " mAh"))
+                    metric("Current capacity", number(sample.currentCapacity, " mAh"))
+                    metric("Design capacity", number(sample.designCapacity, " mAh"))
+                    metric("Temperature", decimal(sample.temperatureCelsius, " °C"))
+                    metric("Current", number(sample.currentMilliamps, " mA"))
+                    metric("Voltage", number(sample.voltageMillivolts, " mV"))
+                    metric("Battery power", decimal(sample.batteryPowerWatts, " W"))
+                }
+                extendedMetrics(sample)
+                Group {
+                    metric("Cycles", number(sample.cycles))
+                    metric("AC / Charging", yesNo(sample.externalPower) + " / " + yesNo(sample.isCharging))
+                    metric("Health", sample.condition ?? "Unavailable")
+                    metric("Raw charge ratio", decimal(sample.rawChargePercentage, "%"))
+                    metric("Capacity retention", decimal(sample.capacityRetention, "%"))
+                }
+            }.padding(.vertical, 4)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(DateFormatter.localizedString(from: sample.capturedAt, dateStyle: .short, timeStyle: .medium))
+                    .font(.caption).foregroundColor(.secondary)
+                Text(number(sample.percentage, "%") + "  ·  " + number(sample.maxCapacity, " mAh") + "  ·  " + decimal(sample.temperatureCelsius, " °C"))
+                    .font(.callout).monospacedDigit()
             }
         }
     }
@@ -240,15 +247,22 @@ struct PopoverView: View {
 
     private var diagnostics: some View {
         VStack(alignment: .leading, spacing: 5) {
-            metric("Reported health", model.snapshot?.condition ?? "Unavailable")
-            metric("AC connected", yesNo(model.snapshot?.externalPower))
-            metric("Charging", yesNo(model.snapshot?.isCharging))
-            metric("Current capacity", number(model.snapshot?.currentCapacity, " mAh"))
-            metric("Full-charge capacity", number(model.snapshot?.maxCapacity, " mAh"))
-            metric("Design capacity", number(model.snapshot?.designCapacity, " mAh"))
-            metric("Raw charge ratio", decimal(model.snapshot?.rawChargePercentage, "%"))
-            metric("Current", number(model.snapshot?.currentMilliamps, " mA"))
-            metric("Voltage", number(model.snapshot?.voltageMillivolts, " mV"))
+            Group {
+                metric("Reported health", model.snapshot?.condition ?? "Unavailable")
+                metric("AC connected", yesNo(model.snapshot?.externalPower))
+                metric("Charging", yesNo(model.snapshot?.isCharging))
+                metric("Current capacity", number(model.snapshot?.currentCapacity, " mAh"))
+                metric("Full-charge capacity", number(model.snapshot?.maxCapacity, " mAh"))
+                metric("Design capacity", number(model.snapshot?.designCapacity, " mAh"))
+            }
+            Group {
+                metric("Raw charge ratio", decimal(model.snapshot?.rawChargePercentage, "%"))
+                metric("Current", number(model.snapshot?.currentMilliamps, " mA"))
+                metric("Voltage", number(model.snapshot?.voltageMillivolts, " mV"))
+                metric("Battery power", decimal(model.snapshot?.batteryPowerWatts, " W"))
+            }
+            if let sample = model.snapshot { extendedMetrics(sample) }
+            Text("Battery power: positive into battery, negative out. Not adapter or system power.").foregroundColor(.secondary)
             if model.canProbeSMC {
                 Button(model.smcProbeRunning ? "Reading SMC…" : "Read SMC charge keys", action: model.probeSMC)
                     .disabled(model.smcProbeRunning || model.smcProbeBlocked)
@@ -274,6 +288,16 @@ struct PopoverView: View {
             Text("Settings are saved automatically on this Mac. History checks telemetry every 5 seconds while awake and saves only changes.")
                 .font(.caption).foregroundColor(.secondary)
             Button("Back") { showSettings = false }
+        }
+    }
+
+    private func extendedMetrics(_ sample: BatterySnapshot) -> some View {
+        Group {
+            metric("Cell voltages", sample.cellVoltagesMillivolts.map { $0.map { String($0) }.joined(separator: " / ") + " mV" } ?? "Unavailable")
+            metric("Cell voltage spread", number(sample.cellVoltageSpreadMillivolts, " mV"))
+            metric("Adapter rated power", number(sample.adapterRatedWatts, " W"))
+            metric("Failure status (raw)", number(sample.permanentFailureStatus))
+            metric("Operation status (raw)", number(sample.operationStatus))
         }
     }
 

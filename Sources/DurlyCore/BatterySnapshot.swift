@@ -17,6 +17,33 @@ public struct BatterySnapshot: Equatable, Codable {
     // Missing in legacy records; values name the actual selected source/key.
     public var provenance: [String: String]? = nil
 
+    // Additive payload version; nil denotes an older snapshot, not zero power.
+    public var extendedTelemetryVersion: Int? = nil
+    public var batteryPowerWatts: Double? = nil
+    public var cellVoltagesMillivolts: [Int]? = nil
+    public var adapterRatedWatts: Int? = nil
+    public var permanentFailureStatus: Int? = nil
+    public var operationStatus: Int? = nil
+
+    public var cellVoltageSpreadMillivolts: Int? {
+        guard let cells = cellVoltagesMillivolts, cells.count >= 2,
+              cells.allSatisfy({ (2000...5000).contains($0) }),
+              let low = cells.min(), let high = cells.max() else { return nil }
+        return high - low
+    }
+
+    // Same AppleSmartBattery registry snapshot only. Positive is into the
+    // battery, negative is out of it; not adapter input or system consumption.
+    public static func signedBatteryPower(currentMilliamps: Int64?, voltageMillivolts: Int?,
+                                         provenance: [String: String]?) -> Double? {
+        guard provenance?["currentMilliamps"] == "IORegistry:Amperage",
+              provenance?["voltageMillivolts"] == "IORegistry:Voltage",
+              let current = currentMilliamps, (-100_000...100_000).contains(current),
+              let voltage = voltageMillivolts, (1_000...30_000).contains(voltage)
+        else { return nil }
+        return Double(current) * Double(voltage) / 1_000_000
+    }
+
     public var rawChargePercentage: Double? {
         guard let current = currentCapacity, let max = maxCapacity, max > 0,
               current <= max else { return nil }
@@ -153,6 +180,39 @@ public enum BatteryDecoder {
         if snapshot.condition != nil {
             provenance["condition"] = powerSource["BatteryHealth"] is String ? "IOPS:BatteryHealth"
                 : registry["BatteryHealth"] is String ? "IORegistry:BatteryHealth" : "IORegistry:BatteryHealthCondition"
+        }
+        // These keys are verified on the initial Intel Monterey target.
+        // Cell array ordering is retained; no physical cell labels inferred.
+        let pack = registry["BatteryData"] as? [String: Any]
+        if let values = pack?["CellVoltage"] as? [Any], (2...8).contains(values.count),
+           let voltage = snapshot.voltageMillivolts {
+            let cells = values.compactMap { integer($0) }
+            if cells.count == values.count, cells.allSatisfy({ (2000...5000).contains($0) }),
+               (1000...30000).contains(voltage),
+               abs(cells.reduce(0, +) - voltage) <= 200 {
+                snapshot.cellVoltagesMillivolts = cells
+                provenance["cellVoltagesMillivolts"] = "IORegistry:BatteryData.CellVoltage"
+            }
+        }
+        let adapter = registry["AdapterDetails"] as? [String: Any]
+        if source == true, let watts = positive(adapter?["Watts"]), (1...500).contains(watts) {
+            snapshot.adapterRatedWatts = watts
+            provenance["adapterRatedWatts"] = "IORegistry:AdapterDetails.Watts"
+        }
+        if let flags = integer(registry["PermanentFailureStatus"]), flags <= Int(UInt32.max) {
+            snapshot.permanentFailureStatus = flags
+            provenance["permanentFailureStatus"] = "IORegistry:PermanentFailureStatus"
+        }
+        if let flags = integer(registry["OperationStatus"]), flags <= Int(UInt32.max) {
+            snapshot.operationStatus = flags
+            provenance["operationStatus"] = "IORegistry:OperationStatus"
+        }
+        snapshot.extendedTelemetryVersion = 1
+        snapshot.batteryPowerWatts = BatterySnapshot.signedBatteryPower(
+            currentMilliamps: snapshot.currentMilliamps, voltageMillivolts: snapshot.voltageMillivolts,
+            provenance: provenance)
+        if snapshot.batteryPowerWatts != nil {
+            provenance["batteryPowerWatts"] = "Derived:IORegistry:Amperage*Voltage/1000000"
         }
         snapshot.provenance = provenance
         return snapshot
